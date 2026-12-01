@@ -299,6 +299,21 @@ def _resolve_optional_file(value: str | Path | None, registry: ModelRegistry, ma
     return None
 
 
+def resolve_scene_backend(
+    registry: ModelRegistry,
+    scene_config: dict[str, Any] | None = None,
+) -> str:
+    """Resolve scene backend from ``scene_config``, auto-selecting v2 ``segformer_multitask`` when present."""
+    explicit = (scene_config or {}).get("backend") or (scene_config or {}).get("segmenter")
+    if explicit:
+        return str(explicit)
+    if registry.has_spec("water_presence") and not (
+        registry.has_spec("presence") and registry.has_spec("water")
+    ):
+        return "segformer_multitask"
+    return "yolo"
+
+
 def load_stages(
     *,
     head: str | Path | None = None,
@@ -319,7 +334,7 @@ def load_stages(
     reg.require(["detector"])
     detector = ObjectDetector(reg, dev, cfg)
 
-    backend_kind = (scene_config or {}).get("backend") or (scene_config or {}).get("segmenter") or "yolo"
+    backend_kind = resolve_scene_backend(reg, scene_config)
     versions: dict[str, Any] = {
         "detector": reg.info(["detector"])["detector"],
         "submergence_head": {
