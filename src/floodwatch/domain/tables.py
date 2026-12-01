@@ -50,6 +50,22 @@ class ObjectTables:
         hp = self.raw["groups"][group]["height_prior_cm"]
         return float(hp["mean"]), float(hp["sd"])
 
+    def static_class_spec(self, object_class: str) -> dict[str, Any] | None:
+        spec = (self.raw.get("static_classes") or {}).get(object_class)
+        return dict(spec) if isinstance(spec, dict) else None
+
+    def is_static_class(self, object_class: str) -> bool:
+        return self.static_class_spec(object_class) is not None
+
+    def class_height_prior(self, object_class: str) -> tuple[float, float]:
+        """Per-class height prior override (or static class prior), falling back to group prior."""
+        override = (self.raw.get("class_priors") or {}).get(object_class) or self.static_class_spec(object_class)
+        if isinstance(override, dict):
+            hp = override.get("height_prior_cm") if "height_prior_cm" in override else override
+            if "mean" in hp and "sd" in hp:
+                return float(hp["mean"]), float(hp["sd"])
+        return self.height_prior(self.group_of(object_class))
+
     def level_interval(self, scheme: str, level: int) -> tuple[float, float]:
         sch = self.raw["schemes"].get(scheme)
         if sch is None or "levels_f" not in sch:

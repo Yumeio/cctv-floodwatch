@@ -161,8 +161,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--epochs-det", type=int, default=50)
     ap.add_argument("--epochs-sub", type=int, default=15)
     ap.add_argument("--workers", type=int, default=None, help="DataLoader workers (defaults to min(4, cpu_count))")
+    ap.add_argument("--pseudo-label-coco", action="store_true", help="add motorcycle/truck COCO pseudo-labels when building detector")
+    ap.add_argument("--coco-model", default=None, help="COCO YOLO weights for detector pseudo-labeling (default yolo11m.pt)")
     ap.add_argument("--det-cache", default="false", choices=["false", "ram", "disk"], help="YOLO detector dataset cache")
     ap.add_argument("--sub-cache-ram", action="store_true", help="preload submergence RGB crops into RAM for GPU aug")
+    ap.add_argument("--sub-lr", type=float, default=None, help="override submergence learning rate")
+    ap.add_argument("--sub-undercall-weight", type=float, default=0.35, help="under-call penalty for deep water")
     ap.add_argument("--no-onnx", action="store_true", help="skip ONNX exports")
     return ap
 
@@ -182,7 +186,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.stage in ("all", "data"):
         _run([py, "-m", "floodwatch", "data", "build", "water"], env)
-        _run([py, "-m", "floodwatch", "data", "build", "detector"], env)
+        det_build = [py, "-m", "floodwatch", "data", "build", "detector"]
+        if args.pseudo_label_coco:
+            det_build.append("--pseudo-label-coco")
+            if args.coco_model:
+                det_build.extend(["--coco-model", args.coco_model])
+        _run(det_build, env)
         _run([py, "-m", "floodwatch", "data", "build", "submergence"], env)
 
     if args.stage in ("all", "water"):
@@ -224,10 +233,12 @@ def main(argv: list[str] | None = None) -> int:
             "--workers", workers,
             "--use-geom",
             "--balance", "level",
-            "--undercall-weight", "0.35",
+            "--undercall-weight", str(args.sub_undercall_weight),
             "--run", "submergence_v2",
             "--epochs", str(args.epochs_sub),
         ]
+        if args.sub_lr is not None:
+            cmd.extend(["--lr", str(args.sub_lr)])
         if args.sub_cache_ram:
             cmd.append("--cache-ram")
         if export_onnx:

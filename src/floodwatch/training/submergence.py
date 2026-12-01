@@ -20,8 +20,20 @@ from floodwatch.datasets.submergence import (
     preload_submergence_cache,
 )
 from floodwatch.domain.tables import GROUPS, f_bin_edges, num_bins
-from floodwatch.evaluation.submergence import eval_rows, metrics_by
-from floodwatch.models.submergence import SubmergenceNet, export_submergence_onnx, interval_nll
+from floodwatch.evaluation.submergence import (
+    LEVEL_TO_FBAND,
+    band_metrics,
+    eval_rows,
+    fband,
+    g2_gates,
+    metrics_by,
+)
+from floodwatch.models.submergence import (
+    SubmergenceNet,
+    export_submergence_onnx,
+    fraction_quantiles,
+    interval_nll,
+)
 from floodwatch.training.common import amp_dtype, run_dir, set_seed
 from floodwatch.training.common import device as get_device
 
@@ -275,6 +287,8 @@ def main(argv: list[str] | None = None) -> int:
     ck = torch.load(rdir / "best.pt", map_location=dev, weights_only=False)
     model.load_state_dict(ck["model"])
     result = {"generated_at": now_iso(), "args": vars(args), "best_epoch": ck["epoch"], "best_val_nll": ck["val_nll"], "history": history, "val": {}, "test": {}}
+    fd_test_rows: list[dict] = []
+    fd_test_probs: np.ndarray | None = None
     for split in ("val", "test"):
         for s in SOURCES:
             rows = cap_rows(load_manifest(data_dir, sources=[s], splits=[split]), args.max_rows)
@@ -282,6 +296,15 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             probs = eval_rows(model, rows, dev, args.batch, args.workers, channels=args.channels, use_geom=args.use_geom)
             result[split][s] = metrics_by(probs, rows, keys=("group",))
+            if split == "test" and s == "flooddet":
+                fd_test_rows, fd_test_probs = rows, probs
+    if fd_test_rows and fd_test_probs is not None:
+        med = fraction_quantiles(fd_test_probs, (0.5,))[:, 0]
+        pred_b = np.array([fband(f) for f in med])
+        true_b = np.array([LEVEL_TO_FBAND[int(r["level_native"])] for r in fd_test_rows])
+        head_bands = band_metrics(true_b, pred_b)
+        result["bands"] = head_bands
+        result["gates_g2"] = g2_gates(head_bands)
     if args.export_onnx:
         onnx_p = export_submergence_onnx(model, rdir / "submergence.onnx")
         result["onnx"] = str(onnx_p)
