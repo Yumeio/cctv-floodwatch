@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import random
 from pathlib import Path
 
@@ -24,8 +25,17 @@ def device(name: str | None = None) -> torch.device:
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
+def _native_bf16_supported(dev: torch.device) -> bool:
+    if dev.type != "cuda":
+        return False
+    # Pre-Ampere GPUs (e.g. Colab T4 sm_75) advertise emulated bf16, which fails cuDNN depthwise convs.
+    if "including_emulation" in inspect.signature(torch.cuda.is_bf16_supported).parameters:
+        return bool(torch.cuda.is_bf16_supported(including_emulation=False))
+    return torch.cuda.get_device_capability(dev)[0] >= 8 and bool(torch.cuda.is_bf16_supported())
+
+
 def amp_dtype(dev: torch.device) -> torch.dtype:
-    if dev.type == "cuda" and torch.cuda.is_bf16_supported():
+    if _native_bf16_supported(dev):
         return torch.bfloat16
     if dev.type == "cuda":
         return torch.float16

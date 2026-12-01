@@ -160,6 +160,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--epochs-water", type=int, default=30)
     ap.add_argument("--epochs-det", type=int, default=50)
     ap.add_argument("--epochs-sub", type=int, default=15)
+    ap.add_argument("--workers", type=int, default=None, help="DataLoader workers (defaults to min(4, cpu_count))")
+    ap.add_argument("--det-cache", default="false", choices=["false", "ram", "disk"], help="YOLO detector dataset cache")
+    ap.add_argument("--sub-cache-ram", action="store_true", help="preload submergence RGB crops into RAM for GPU aug")
     ap.add_argument("--no-onnx", action="store_true", help="skip ONNX exports")
     return ap
 
@@ -173,8 +176,9 @@ def main(argv: list[str] | None = None) -> int:
     env["FLOODWATCH_DATA"] = args.data_dir
     env["FLOODWATCH_RUNS"] = args.runs_dir
     py = sys.executable
+    workers = str(args.workers if args.workers is not None else min(4, max(2, os.cpu_count() or 2)))
 
-    print(f"[colab] profile={args.profile} config={cfg}", flush=True)
+    print(f"[colab] profile={args.profile} workers={workers} config={cfg}", flush=True)
 
     if args.stage in ("all", "data"):
         _run([py, "-m", "floodwatch", "data", "build", "water"], env)
@@ -187,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
             "--arch", str(cfg["water_arch"]),
             "--imgsz", str(cfg["water_imgsz"]),
             "--batch", str(cfg["water_batch"]),
+            "--workers", workers,
             "--run", "water_presence_v2",
             "--epochs", str(args.epochs_water),
         ]
@@ -201,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
             "--model", str(cfg["detector_model"]),
             "--imgsz", str(cfg["det_imgsz"]),
             "--batch", str(cfg["det_batch"]),
+            "--workers", workers,
+            "--cache", str(args.det_cache),
             "--run", "detector_v2",
             "--epochs", str(args.epochs_det),
         ]
@@ -214,12 +221,15 @@ def main(argv: list[str] | None = None) -> int:
             "--backbone", str(cfg["sub_backbone"]),
             "--channels", str(cfg["channels"]),
             "--batch", str(cfg["sub_batch"]),
+            "--workers", workers,
             "--use-geom",
             "--balance", "level",
             "--undercall-weight", "0.35",
             "--run", "submergence_v2",
             "--epochs", str(args.epochs_sub),
         ]
+        if args.sub_cache_ram:
+            cmd.append("--cache-ram")
         if export_onnx:
             cmd.append("--export-onnx")
         _run(cmd, env)

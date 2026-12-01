@@ -22,6 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--cache", default="false", choices=["false", "ram", "disk"], help="Ultralytics dataset cache mode")
     ap.add_argument("--patience", type=int, default=12)
     ap.add_argument("--model", default="yolo11m.pt", help="base YOLO weights (e.g. yolo11m.pt or pretrained/yolo26n.pt)")
     ap.add_argument("--device", default="0")
@@ -45,6 +46,7 @@ def main(argv: list[str] | None = None) -> int:
         if base == "legacy" and pretrained_detector_weights().is_file():
             base = str(pretrained_detector_weights())
         model = YOLO(base)
+        cache_val: bool | str = False if args.cache == "false" else args.cache
         model.train(
             data=str(data),
             epochs=args.epochs,
@@ -56,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
             name=args.run,
             exist_ok=True,
             amp=True,
-            cache=False,
+            cache=cache_val,
             optimizer="auto",
             cos_lr=True,
             close_mosaic=10,

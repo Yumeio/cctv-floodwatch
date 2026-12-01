@@ -122,15 +122,26 @@ def eval_rows(
     import torch
     from torch.utils.data import DataLoader
 
+    from floodwatch.training.common import amp_dtype
+
     if not rows:
         return np.zeros((0, num_bins()))
-    dl = DataLoader(SubmergenceDataset(rows, train=False, channels=channels), batch_size=batch, shuffle=False, num_workers=workers)
+    dev = torch.device(device)
+    dl = DataLoader(
+        SubmergenceDataset(rows, train=False, channels=channels),
+        batch_size=batch,
+        shuffle=False,
+        num_workers=workers,
+        pin_memory=(dev.type == "cuda"),
+    )
     model.eval()
     probs_l, idx_l = [], []
+    dtype = amp_dtype(dev)
     with torch.no_grad():
         for x, g, *_rest, idx, geom in dl:
-            geom_in = geom.to(device) if use_geom else None
-            logits = model(x.to(device), g.to(device), geom=geom_in)
+            geom_in = geom.to(dev, non_blocking=True) if use_geom else None
+            with torch.amp.autocast(dev.type, dtype=dtype, enabled=(dev.type == "cuda")):
+                logits = model(x.to(dev, non_blocking=True), g.to(dev, non_blocking=True), geom=geom_in)
             probs_l.append(torch.softmax(logits.float(), dim=1).cpu().numpy())
             idx_l.append(idx.numpy())
     probs = np.concatenate(probs_l)

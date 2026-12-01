@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +49,7 @@ def load_manifest(
 def square_pad(img: Image.Image, size: int = 256) -> Image.Image:
     """Letterbox to a square and resize without clipping the waterline at the bottom."""
     if img.width == img.height:
-        return img.resize((size, size), Image.Resampling.BICUBIC)
+        return img if img.size == (size, size) else img.resize((size, size), Image.Resampling.BICUBIC)
     side = max(img.size)
     fill = img.resize((1, 1), Image.Resampling.BILINEAR).getpixel((0, 0))
     return ImageOps.pad(img, (side, side), color=fill, method=Image.Resampling.BICUBIC).resize(
@@ -122,7 +123,7 @@ class SubmergenceDataset(Dataset):
         r = self.rows[i]
         crop_path = resolve_asset(r["crop_path"], self.paths)
         with Image.open(crop_path) as im:
-            sq = square_pad(im.convert("RGB"), max(self.size, 256))
+            sq = square_pad(im.convert("RGB"), self.size)
             x = self.tf(sq)
         if self.channels == "rgbm":
             x = torch.cat([x, self._load_mask_channel(r)], dim=0)
@@ -145,3 +146,78 @@ class SubmergenceDataset(Dataset):
             i,
             geom,
         )
+
+
+def _load_square_rgb_chw(path: Path, size: int = 224) -> np.ndarray:
+    """Fast OpenCV decode + letterbox-square resize to ``uint8[3, size, size]`` RGB."""
+    try:
+        import cv2
+
+        bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        if bgr is not None:
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            h, w = rgb.shape[:2]
+            if h == w:
+                if h != size:
+                    interp = cv2.INTER_AREA if h > size else cv2.INTER_CUBIC
+                    rgb = cv2.resize(rgb, (size, size), interpolation=interp)
+            else:
+                side = max(h, w)
+                fill = np.rint(rgb.mean(axis=(0, 1))).astype(np.uint8)
+                canvas = np.empty((side, side, 3), dtype=np.uint8)
+                canvas[:] = fill
+                y0, x0 = (side - h) // 2, (side - w) // 2
+                canvas[y0 : y0 + h, x0 : x0 + w] = rgb
+                interp = cv2.INTER_AREA if side > size else cv2.INTER_CUBIC
+                rgb = cv2.resize(canvas, (size, size), interpolation=interp)
+            return np.ascontiguousarray(rgb.transpose(2, 0, 1))
+    except ImportError:
+        pass
+    with Image.open(path) as im:
+        sq = square_pad(im.convert("RGB"), size)
+        return np.ascontiguousarray(np.asarray(sq, dtype=np.uint8).transpose(2, 0, 1))
+
+
+def preload_submergence_cache(
+    rows: list[dict[str, Any]],
+    *,
+    weights: dict[str, float] | None = None,
+    size: int = 224,
+    workers: int = 4,
+) -> dict[str, torch.Tensor]:
+    """Decode and pack ``rows`` into a contiguous ``uint8[N, 3, size, size]`` RAM tensor."""
+    paths = get_paths()
+    w_map = weights or {}
+    n = len(rows)
+    imgs = torch.empty((n, 3, size, size), dtype=torch.uint8)
+    imgs_np = imgs.numpy()
+    crop_paths = [resolve_asset(r["crop_path"], paths) for r in rows]
+
+    def _fill(idx_path: tuple[int, Path]) -> None:
+        idx, p = idx_path
+        imgs_np[idx] = _load_square_rgb_chw(p, size=size)
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        list(pool.map(_fill, enumerate(crop_paths)))
+
+    return {
+        "imgs": imgs,
+        "groups": torch.tensor([GROUPS.index(r["group"]) for r in rows], dtype=torch.long),
+        "f_lo": torch.tensor([float(r["f_lo"]) for r in rows], dtype=torch.float32),
+        "f_hi": torch.tensor([float(r["f_hi"]) for r in rows], dtype=torch.float32),
+        "weight": torch.tensor(
+            [float(w_map.get(r["source"], float(r.get("weight") or 1.0))) for r in rows],
+            dtype=torch.float32,
+        ),
+        "geom": torch.tensor(
+            [
+                [
+                    float(r.get("aspect_ratio") or 1.0),
+                    float(r.get("rel_height") or 0.25),
+                    float(r.get("water_contact") or 0.5),
+                ]
+                for r in rows
+            ],
+            dtype=torch.float32,
+        ),
+    }

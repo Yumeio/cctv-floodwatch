@@ -14,6 +14,8 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from floodwatch.models.export import export_single_file_onnx
+
 DEFAULT_SEGFORMER_ID = "nvidia/mit-b2"
 
 
@@ -170,20 +172,16 @@ def export_water_presence_onnx(
     input_size: tuple[int, int] = (512, 512),
     opset: int = 17,
 ) -> Path:
-    target = Path(out_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    model_eval = model.eval().cpu()
     dummy = torch.zeros((1, 3, int(input_size[1]), int(input_size[0])), dtype=torch.float32)
-    torch.onnx.export(
-        model_eval,
+    return export_single_file_onnx(
+        model,
         dummy,
-        str(target),
+        out_path,
         input_names=["images"],
         output_names=["water_logits", "presence_logit"],
         dynamic_axes={"images": {0: "batch"}, "water_logits": {0: "batch"}, "presence_logit": {0: "batch"}},
-        opset_version=opset,
+        opset=opset,
     )
-    return target
 
 
 def infer_water_presence(

@@ -17,6 +17,7 @@ from floodwatch.datasets.submergence import (
     SubmergenceDataset,
     load_manifest,
     manifest_path,
+    preload_submergence_cache,
 )
 from floodwatch.domain.tables import GROUPS, f_bin_edges, num_bins
 from floodwatch.evaluation.submergence import eval_rows, metrics_by
@@ -71,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ordinal", type=float, default=0.2)
     ap.add_argument("--undercall-weight", type=float, default=0.35, help="extra penalty for under-calling deep water")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--cache-ram", action="store_true", help="preload RGB crops into RAM and augment on GPU")
     ap.add_argument("--patience", type=int, default=4)
     ap.add_argument("--max-rows", type=int, default=0)
     ap.add_argument("--balance", default="level", choices=["none", "level"])
@@ -111,14 +113,42 @@ def main(argv: list[str] | None = None) -> int:
         weights = {}
 
     in_channels = 4 if args.channels == "rgbm" else 3
-    dl_tr = DataLoader(
-        SubmergenceDataset(tr, train=True, weights=weights, channels=args.channels),
-        batch_size=args.batch,
-        shuffle=True,
-        num_workers=args.workers,
-        pin_memory=True,
-        drop_last=True,
-    )
+    use_ram_cache = bool(args.cache_ram and args.channels == "rgb")
+    tr_cache = va_cache = gpu_train_tf = gpu_eval_tf = None
+    dl_tr = None
+    if use_ram_cache:
+        from torchvision.transforms import v2
+
+        t_load = time.time()
+        load_workers = max(4, args.workers)
+        tr_cache = preload_submergence_cache(tr, weights=weights, size=224, workers=load_workers)
+        va_cache = preload_submergence_cache(va, size=224, workers=load_workers) if va else None
+        gpu_train_tf = v2.Compose(
+            [
+                v2.RandomHorizontalFlip(0.5),
+                v2.ColorJitter(brightness=0.30, contrast=0.30, saturation=0.25, hue=0.04),
+                v2.ToDtype(torch.float32, scale=True),
+                v2.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+            ]
+        )
+        gpu_eval_tf = v2.Compose(
+            [
+                v2.ToDtype(torch.float32, scale=True),
+                v2.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+            ]
+        )
+        print(f"[submergence] cached train={len(tr)} val={len(va)} crops in RAM ({time.time() - t_load:.1f}s)", flush=True)
+    else:
+        dl_tr = DataLoader(
+            SubmergenceDataset(tr, train=True, weights=weights, channels=args.channels),
+            batch_size=args.batch,
+            shuffle=True,
+            num_workers=args.workers,
+            pin_memory=(dev.type == "cuda"),
+            persistent_workers=(args.workers > 0),
+            prefetch_factor=4 if args.workers > 0 else None,
+            drop_last=True,
+        )
     model = SubmergenceNet(
         in_channels=in_channels,
         use_geom=args.use_geom,
@@ -131,8 +161,48 @@ def main(argv: list[str] | None = None) -> int:
     dtype = amp_dtype(dev)
     scaler = torch.amp.GradScaler("cuda", enabled=(dev.type == "cuda" and dtype == torch.float16))
 
+    def _train_step(
+        x: torch.Tensor,
+        g: torch.Tensor,
+        lo: torch.Tensor,
+        hi: torch.Tensor,
+        w: torch.Tensor,
+        geom_in: torch.Tensor | None,
+    ) -> float:
+        with torch.amp.autocast(dev.type, dtype=dtype, enabled=dev.type == "cuda"):
+            logits = model(x, g, geom=geom_in)
+        loss = interval_nll(
+            logits.float(),
+            lo,
+            hi,
+            edges,
+            weight=w,
+            ordinal_weight=args.ordinal,
+            undercall_weight=args.undercall_weight,
+        )
+        opt.zero_grad(set_to_none=True)
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
+        return float(loss.detach())
+
     def _val_score() -> tuple[float, dict]:
-        probs = eval_rows(model, va, dev, args.batch, args.workers, channels=args.channels, use_geom=args.use_geom)
+        if va_cache is not None and gpu_eval_tf is not None:
+            model.eval()
+            probs_l: list[np.ndarray] = []
+            with torch.no_grad():
+                n_va = len(va)
+                for s0 in range(0, n_va, args.batch):
+                    s1 = min(n_va, s0 + args.batch)
+                    xv = gpu_eval_tf(va_cache["imgs"][s0:s1].to(dev, non_blocking=True))
+                    gv = va_cache["groups"][s0:s1].to(dev, non_blocking=True)
+                    geom_v = va_cache["geom"][s0:s1].to(dev, non_blocking=True) if args.use_geom else None
+                    with torch.amp.autocast(dev.type, dtype=dtype, enabled=dev.type == "cuda"):
+                        logits = model(xv, gv, geom=geom_v)
+                    probs_l.append(torch.softmax(logits.float(), dim=1).cpu().numpy())
+            probs = np.concatenate(probs_l) if probs_l else np.zeros((0, num_bins()))
+        else:
+            probs = eval_rows(model, va, dev, args.batch, args.workers, channels=args.channels, use_geom=args.use_geom)
         m = metrics_by(probs, va, keys=("source",)) if va else {}
         per_src = [m[f"source={s}"]["nll"] for s in train_sources if f"source={s}" in m and m[f"source={s}"]["n"]]
         return (float(np.mean(per_src)) if per_src else float("inf")), m
@@ -142,30 +212,33 @@ def main(argv: list[str] | None = None) -> int:
     for epoch in range(1, args.epochs + 1):
         model.train()
         tot, nb = 0.0, 0
-        for x, g, lo, hi, w, _s, _i, geom in dl_tr:
-            x = x.to(dev, non_blocking=True)
-            g = g.to(dev, non_blocking=True)
-            lo = lo.to(dev, non_blocking=True)
-            hi = hi.to(dev, non_blocking=True)
-            w = w.to(dev, non_blocking=True)
-            geom_in = geom.to(dev, non_blocking=True) if args.use_geom else None
-            with torch.amp.autocast(dev.type, dtype=dtype, enabled=dev.type == "cuda"):
-                logits = model(x, g, geom=geom_in)
-            loss = interval_nll(
-                logits.float(),
-                lo,
-                hi,
-                edges,
-                weight=w,
-                ordinal_weight=args.ordinal,
-                undercall_weight=args.undercall_weight,
-            )
-            opt.zero_grad(set_to_none=True)
-            scaler.scale(loss).backward()
-            scaler.step(opt)
-            scaler.update()
-            tot += float(loss.detach())
-            nb += 1
+        if tr_cache is not None and gpu_train_tf is not None:
+            n_tr = len(tr)
+            perm = torch.randperm(n_tr)
+            n_full = (n_tr // args.batch) * args.batch
+            for s0 in range(0, n_full, args.batch):
+                idx = perm[s0 : s0 + args.batch]
+                xb_u8 = tr_cache["imgs"][idx].to(dev, non_blocking=True)
+                # Apply random augmentation per 32-item sub-batch so ColorJitter diversity stays high on GPU.
+                xb = torch.cat([gpu_train_tf(xb_u8[k : k + 32]) for k in range(0, xb_u8.shape[0], 32)], dim=0)
+                g = tr_cache["groups"][idx].to(dev, non_blocking=True)
+                lo = tr_cache["f_lo"][idx].to(dev, non_blocking=True)
+                hi = tr_cache["f_hi"][idx].to(dev, non_blocking=True)
+                w = tr_cache["weight"][idx].to(dev, non_blocking=True)
+                geom_in = tr_cache["geom"][idx].to(dev, non_blocking=True) if args.use_geom else None
+                tot += _train_step(xb, g, lo, hi, w, geom_in)
+                nb += 1
+        else:
+            assert dl_tr is not None
+            for x, g, lo, hi, w, _s, _i, geom in dl_tr:
+                x = x.to(dev, non_blocking=True)
+                g = g.to(dev, non_blocking=True)
+                lo = lo.to(dev, non_blocking=True)
+                hi = hi.to(dev, non_blocking=True)
+                w = w.to(dev, non_blocking=True)
+                geom_in = geom.to(dev, non_blocking=True) if args.use_geom else None
+                tot += _train_step(x, g, lo, hi, w, geom_in)
+                nb += 1
         sched.step()
         score, _ = _val_score()
         history.append({"epoch": epoch, "train_loss": tot / max(1, nb), "val_nll": score, "seconds": round(time.time() - t0)})
@@ -198,6 +271,7 @@ def main(argv: list[str] | None = None) -> int:
             if bad >= args.patience:
                 break
 
+    del tr_cache, va_cache
     ck = torch.load(rdir / "best.pt", map_location=dev, weights_only=False)
     model.load_state_dict(ck["model"])
     result = {"generated_at": now_iso(), "args": vars(args), "best_epoch": ck["epoch"], "best_val_nll": ck["val_nll"], "history": history, "val": {}, "test": {}}
