@@ -1,0 +1,90 @@
+{
+  "camera": "ODU-1",
+  "datum": "ODU pressure sensor 1 (Sensor_1_SG): 0 cm is the sensor's own zero, not the road surface",
+  "ground_source": "wet/dry transitions of the camera's own water segmenter against the gauge during one event; not surveyed",
+  "threshold_map": "configs/calibration/odu_1_threshold_map.npz",
+  "frame_size": [
+    512,
+    384
+  ],
+  "level_range_cm": [
+    5.79,
+    20.58
+  ],
+  "n_frames": 239,
+  "valid_pixels": 58272,
+  "points": [
+    {
+      "name": "gutter_left",
+      "label": "left gutter",
+      "xy": [
+        190,
+        245
+      ],
+      "ground_cm": 6.91,
+      "bound": "value",
+      "tol_cm": 1.0,
+      "n_pixels": 49,
+      "severity": false
+    },
+    {
+      "name": "crossing_post",
+      "label": "crossing, centre post",
+      "xy": [
+        212,
+        275
+      ],
+      "ground_cm": 14.42,
+      "bound": "value",
+      "tol_cm": 1.0,
+      "n_pixels": 49,
+      "severity": true
+    },
+    {
+      "name": "crossing_lane",
+      "label": "crossing, traffic lane",
+      "xy": [
+        330,
+        255
+      ],
+      "ground_cm": 14.15,
+      "bound": "value",
+      "tol_cm": 1.0,
+      "n_pixels": 49,
+      "severity": true
+    },
+    {
+      "name": "far_lane",
+      "label": "far lane",
+      "xy": [
+        380,
+        160
+      ],
+      "ground_cm": 13.03,
+      "bound": "value",
+      "tol_cm": 1.0,
+      "n_pixels": 49,
+      "severity": true
+    },
+    {
+      "name": "near_lane",
+      "label": "near lane",
+      "xy": [
+        150,
+        320
+      ],
+      "ground_cm": 19.67,
+      "bound": "value",
+      "tol_cm": 1.07,
+      "n_pixels": 49,
+      "severity": true
+    }
+  ],
+  "notes": [
+    "ground_cm is the gauge level at which the point turns wet; depth at the point = level - ground_cm",
+    "bound 'upper': wet in every frame, the ground is at or below ground_cm (depth is a lower bound)",
+    "bound 'lower': never wet, the ground is at or above ground_cm",
+    "severity: the deepest of these points is the headline depth and sets the level b0-b4",
+    "valid only for this camera, this segmenter and the fitted level range"
+  ]
+}

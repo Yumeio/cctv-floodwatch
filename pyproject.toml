@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "floodwatch"
-version = "0.1.0"
-description = "FloodWatch CCTV flood-evidence pipeline"
+version = "0.2.0"
+description = "FloodWatch CCTV flood-evidence, calibration, temporal smoothing, and evaluation platform"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -23,6 +23,15 @@ models = [
   "torchvision>=0.15",
   "ultralytics>=8.0",
   "opencv-python>=4.8",
+]
+trt = [
+  "onnxruntime-gpu>=1.18",
+  "tensorrt-cu12>=10.0",
+]
+colab = [
+  "timm>=1.0",
+  "transformers>=4.44",
+  "onnx>=1.16",
 ]
 dev = [
   "pytest>=8",
@@ -48,10 +57,10 @@ floodwatch = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests"]
+pythonpath = ["src", "tests"]
 addopts = "-q --import-mode=importlib"
 markers = [
-  "needs_models: runs the real checkpoints from models/ (skipped when they are absent)",
+  "needs_models: runs real checkpoints from FLOODWATCH_MODELS / models/ (skipped when absent)",
   "slow: takes more than a few seconds",
 ]
 
@@ -60,4 +69,5 @@ line-length = 100
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F"]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+ignore = ["B905"]

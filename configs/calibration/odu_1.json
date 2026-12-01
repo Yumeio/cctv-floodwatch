@@ -1,0 +1,77 @@
+{
+  "kind": "cctv_scene_powerlaw",
+  "method": "two_regime",
+  "a": 32.711,
+  "b": 0.39456,
+  "n": 239,
+  "source": "cm_check",
+  "alpha": 0.2,
+  "interval_rule": "two_regime",
+  "threshold_cm": 10.0,
+  "half_width_below_cm": 1.8,
+  "half_width_above_cm": 1.0,
+  "interval_nominal_coverage": 0.8,
+  "scope": "ODU 2021-08-16, camera ODU-1, 5.8-20.6 cm, daytime rain, 512x384, segmenter odu_deeplabv3plus_rebuilt (TensorRT FP16), valid only for this camera",
+  "camera": "ODU-1",
+  "date": "2021-08-16",
+  "water_fraction_range": [
+    0.0146484375,
+    0.3479817708333333
+  ],
+  "depth_range_cm": [
+    5.8,
+    20.6
+  ],
+  "range_cm": [
+    5.8,
+    20.6
+  ],
+  "fitted_on": "all usable frames (n=239)",
+  "sensor": "Sensor_1_SG (pressure sensor, metres -> cm)",
+  "water_model": "odu_deeplabv3plus_rebuilt_trt_fp16",
+  "valid_only_for_this_camera": true,
+  "calibrated": true,
+  "usable": true,
+  "empirical_coverage": 0.812,
+  "metrics": {
+    "oof": {
+      "n": 239,
+      "mae_cm": 0.779,
+      "mae_ci95": [
+        0.710,
+        0.854
+      ],
+      "coverage": 0.812,
+      "mean_width_cm": 2.54,
+      "rmse_cm": 2.06,
+      "bias_cm": -0.045,
+      "r2": 0.959
+    },
+    "forward_split": {
+      "mae_cm": 0.876,
+      "coverage": 0.854,
+      "r2": 0.791
+    },
+    "shallow_5_8_cm": {
+      "mae_cm": 0.985,
+      "coverage": 0.911
+    }
+  },
+  "gate": {
+    "pass": true,
+    "rule": "8-fold blocked CV MAE <= 3 cm and 0.75 <= coverage <= 0.85",
+    "mae_cm": 0.779,
+    "coverage": 0.812,
+    "n": 239
+  },
+  "notes": [
+    "site-specific: one camera (ODU-1), one event (2021-08-16), daytime rain, 512x384; not valid for another camera, site or date",
+    "ODU water model rebuilt from the weights-only H5 checkpoint (odu_deeplabv3plus_rebuilt)",
+    "two-regime interval fitted on all 239 frames; pooled out-of-fold 8-block CV coverage 0.812",
+    "not valid beyond 5.8-20.6 cm or outside the fitted water-fraction range; outside it is extrapolation, not a cm claim",
+    "the reverse split fails; do not use this mapping for a future receding limb without shallow calibration data",
+    "sensor 2 differs from sensor 1 by 3.3 cm (MAE); sensor 1 is the truth and the offset is not corrected",
+    "the shallow 5-8 cm band is the weakest band (MAE 0.985 cm, coverage 0.911)",
+    "do not claim general centimetre accuracy: one camera, one event, 5.8-20.6 cm"
+  ]
+}

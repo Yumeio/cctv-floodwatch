@@ -1,0 +1,39 @@
+{
+  "version": 2,
+  "note": "Evidence fusion & filtering config. Includes normalized 80% interval gate, sharpness weighting, water-contact check, and vehicle/rider suppression.",
+  "quantile_levels": [0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95],
+  "nominal_coverage": 0.8,
+  "image_level": "weighted",
+  "deepest_weight_floor": 0.5,
+  "weights": {
+    "conf_power": 1.0,
+    "size_power": 0.5,
+    "sharpness_weight": true,
+    "sharpness_ref_cm": 45.0,
+    "sharpness_ref_rel": 0.35,
+    "rider_downweight": 0.15,
+    "group_trust": {"person": 1.0, "car": 1.0, "large": 0.15, "twowheel": 1.0}
+  },
+  "evidence": {
+    "max_rel_width_80": 0.62,
+    "truncation_margin_px": 2.0,
+    "water_contact_min": 0.05,
+    "min_mask_fraction_for_contact": 0.02,
+    "dedupe_iou": 0.55,
+    "vehicle_containment_ratio": 0.70,
+    "rider_overlap_ratio": 0.30
+  },
+  "max_objects": 12,
+  "min_box_height_px": 40,
+  "min_box_width_px": 20,
+  "head_context": 0.35,
+  "head_size": 256,
+  "detector": {
+    "conf": 0.25,
+    "dedupe_iou": 0.5,
+    "detector_classes": ["person", "bicycle", "car", "bus"],
+    "aux_classes": ["motorcycle", "truck"],
+    "use_aux_detector": true
+  },
+  "conflict_cm": 30.0
+}

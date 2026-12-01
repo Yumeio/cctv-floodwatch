@@ -33,7 +33,7 @@ def sha256_text(text: str) -> str:
 
 def read_json(path: Path, default: Any = None) -> Any:
     try:
-        with open(path, "r", encoding="utf-8") as handle:
+        with open(path, encoding="utf-8") as handle:
             return json.load(handle)
     except (OSError, json.JSONDecodeError):
         return default
@@ -50,7 +50,7 @@ def write_json(path: Path, obj: Any) -> None:
 
 def read_jsonl(path: Path) -> list[dict]:
     rows: list[dict] = []
-    with open(path, "r", encoding="utf-8") as handle:
+    with open(path, encoding="utf-8") as handle:
         for line in handle:
             line = line.strip()
             if line:
@@ -68,7 +68,7 @@ def write_jsonl(path: Path, rows: Iterable[dict]) -> None:
 
 
 def read_csv(path: Path) -> list[dict]:
-    with open(path, "r", encoding="utf-8", newline="") as handle:
+    with open(path, encoding="utf-8", newline="") as handle:
         return list(csv.DictReader(handle))
 
 

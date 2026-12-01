@@ -1,0 +1,18 @@
+{
+  "generated_at": "2026-11-02T22:05:14+0700",
+  "status": "reviewed",
+  "items": 330,
+  "reviewed": 330,
+  "label_no": 14,
+  "label_noise": 0.04242424242424243,
+  "crop_issue": 71,
+  "crop_issue_rate": 0.21515151515151515,
+  "causes": {
+    "model_error": 183,
+    "ambiguous": 24,
+    "blur": 44,
+    "label_wrong": 14,
+    "crop_too_tight": 28
+  },
+  "intra_rater_kappa_label": 1.0
+}

@@ -1,0 +1,13 @@
+review_id,crop_path,source_image,object_type,true_level,pred_level,corrected_level,waterline_visible,crop_context_ok,cause,notes
+A0172,data/processed/severity_cls/images/test/04/car_Flood_2964_707.jpg,data/raw/FloodDET/test/Flood_2964.jpg,car,4,2,2,yes,yes,label_wrong,label 4 -> 2; corrected from visible waterline
+A0268,data/processed/severity_cls/images/test/00/person_Flood_1061_4423.jpg,data/raw/FloodDET/test/Flood_1061.jpg,person,0,0,5,yes,yes,label_wrong,label 0 -> 5; corrected from visible waterline
+A0243,data/processed/severity_cls/images/test/00/car_Flood_6484_2612.jpg,data/raw/FloodDET/test/Flood_6484.jpg,car,0,0,4,yes,yes,label_wrong,label 0 -> 4; corrected from visible waterline
+A0251,data/processed/severity_cls/images/test/00/car_Flood_6813_3231.jpg,data/raw/FloodDET/test/Flood_6813.jpg,car,0,0,4,yes,yes,label_wrong,label 0 -> 4; corrected from visible waterline
+A0150,data/processed/severity_cls/images/test/03/person_Flood_2933_595.jpg,data/raw/FloodDET/test/Flood_2933.jpg,person,3,0,2,yes,yes,label_wrong,label 3 -> 2; corrected from visible waterline
+A0058,data/processed/severity_cls/images/test/04/person_Flood_444_5836.jpg,data/raw/FloodDET/test/Flood_444.jpg,person,4,0,3,yes,yes,label_wrong,label 4 -> 3; corrected from visible waterline
+A0250,data/processed/severity_cls/images/test/00/car_Flood_6927_3771.jpg,data/raw/FloodDET/test/Flood_6927.jpg,car,0,0,4,yes,yes,label_wrong,label 0 -> 4; corrected from visible waterline
+A0245,data/processed/severity_cls/images/test/00/car_Flood_8863_4164.jpg,data/raw/FloodDET/test/Flood_8863.jpg,car,0,0,4,partial,yes,label_wrong,label 0 -> 4; corrected from visible waterline
+A0261,data/processed/severity_cls/images/test/00/car_Flood_3813_1452.jpg,data/raw/FloodDET/test/Flood_3813.jpg,car,0,0,4,partial,yes,label_wrong,label 0 -> 4; corrected from visible waterline
+A0248,data/processed/severity_cls/images/test/00/car_Flood_3857_1601.jpg,data/raw/FloodDET/test/Flood_3857.jpg,car,0,0,4,yes,yes,label_wrong,label 0 -> 4; corrected from visible waterline
+A0247,data/processed/severity_cls/images/test/00/car_Flood_6566_3027.jpg,data/raw/FloodDET/test/Flood_6566.jpg,car,0,0,4,partial,yes,label_wrong,label 0 -> 4; corrected from visible waterline
+A0293,data/processed/severity_cls/images/test/00/person_Flood_449_5859.jpg,data/raw/FloodDET/test/Flood_449.jpg,person,0,0,4,yes,yes,label_wrong,label 0 -> 4; corrected from visible waterline

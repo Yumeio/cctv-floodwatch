@@ -1,0 +1,23 @@
+review_id,crop_path,source_image,object_type,true_level,pred_level,corrected_level,waterline_visible,crop_context_ok,cause,notes
+A0103,data/processed/severity_cls/images/test/03/car_Flood_926_6536.jpg,data/raw/FloodDET/test/Flood_926.jpg,car,3,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0252,data/processed/severity_cls/images/test/00/car_15110_9.jpg,data/raw/FloodDET/test/15110.jpg,car,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0273,data/processed/severity_cls/images/test/00/person_Flood_3841_1536.jpg,data/raw/FloodDET/test/Flood_3841.jpg,person,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0257,data/processed/severity_cls/images/test/00/car_Flood_2919_525.jpg,data/raw/FloodDET/test/Flood_2919.jpg,car,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0270,data/processed/severity_cls/images/test/00/person_Flood_2985_794.jpg,data/raw/FloodDET/test/Flood_2985.jpg,person,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0242,data/processed/severity_cls/images/test/00/car_Flood_6870_3491.jpg,data/raw/FloodDET/test/Flood_6870.jpg,car,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0232,data/processed/severity_cls/images/test/04/person_Flood_5724_2362.jpg,data/raw/FloodDET/test/Flood_5724.jpg,person,4,5,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0073,data/processed/severity_cls/images/test/03/car_Flood_537_6030.jpg,data/raw/FloodDET/test/Flood_537.jpg,car,3,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0061,data/processed/severity_cls/images/test/04/person_Flood_3735_1286.jpg,data/raw/FloodDET/test/Flood_3735.jpg,person,4,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0290,data/processed/severity_cls/images/test/00/car_Flood_6932_3793.jpg,data/raw/FloodDET/test/Flood_6932.jpg,car,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0287,data/processed/severity_cls/images/test/00/person_Flood_1029_4320.jpg,data/raw/FloodDET/test/Flood_1029.jpg,person,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0266,data/processed/severity_cls/images/test/00/person_Flood_2987_805.jpg,data/raw/FloodDET/test/Flood_2987.jpg,person,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0274,data/processed/severity_cls/images/test/00/car_Flood_3721_1206.jpg,data/raw/FloodDET/test/Flood_3721.jpg,car,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0060,data/processed/severity_cls/images/test/03/person_Flood_1118_6701.jpg,data/raw/FloodDET/test/Flood_1118.jpg,person,3,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0288,data/processed/severity_cls/images/test/00/person_Flood_63_6229.jpg,data/raw/FloodDET/test/Flood_63.jpg,person,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0130,data/processed/severity_cls/images/test/04/car_Flood_5706_2290.jpg,data/raw/FloodDET/test/Flood_5706.jpg,car,4,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0283,data/processed/severity_cls/images/test/00/car_24195_41.jpg,data/raw/FloodDET/test/24195.jpg,car,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0272,data/processed/severity_cls/images/test/00/person_Flood_3887_1713.jpg,data/raw/FloodDET/test/Flood_3887.jpg,person,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0278,data/processed/severity_cls/images/test/00/car_Flood_10927_276.jpg,data/raw/FloodDET/test/Flood_10927.jpg,car,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0241,data/processed/severity_cls/images/test/00/person_Flood_6546_2930.jpg,data/raw/FloodDET/test/Flood_6546.jpg,person,0,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0059,data/processed/severity_cls/images/test/04/person_Flood_6541_2887.jpg,data/raw/FloodDET/test/Flood_6541.jpg,person,4,0,,no,no,ambiguous,object/waterline not reliably visible in crop
+A0165,data/processed/severity_cls/images/test/03/person_Flood_561_6079.jpg,data/raw/FloodDET/test/Flood_561.jpg,person,3,0,,no,no,ambiguous,object/waterline not reliably visible in crop

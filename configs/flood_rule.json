@@ -1,0 +1,16 @@
+{
+  "kind": "presence",
+  "threshold": 0.25442835688591003,
+  "min_water_confirm": 0.005,
+  "water_override_threshold": 0.12,
+  "water_override_contact_min": 0.15,
+  "fallback": {
+    "water": {
+      "threshold": 0.006587301587301587
+    }
+  },
+  "fitted_on": "presence val (n=168, real AlleyFloodNet self-made split)",
+  "min_recall": 0.9,
+  "selection": "val F1 logistic 0.961 vs presence-only 0.957; logistic needs +0.01 to be preferred",
+  "note": "real photos only; two-signal contradiction guards prevent dry-surface false alarms and night wet-object misses"
+}
