@@ -132,11 +132,12 @@ def water_presence_loss(
     presence_target: torch.Tensor,
     *,
     has_mask: torch.Tensor | None = None,
+    has_presence: torch.Tensor | None = None,
     bce_weight: float = 1.0,
     dice_weight: float = 1.0,
     presence_weight: float = 0.5,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Combined segmentation (boundary-weighted BCE + Dice) and presence BCE loss."""
+    """Combined segmentation (boundary-weighted BCE + Dice) and masked presence BCE loss."""
     mask_t = mask_target.float()
     if mask_t.ndim == 3:
         mask_t = mask_t.unsqueeze(1)
@@ -144,6 +145,10 @@ def water_presence_loss(
         has_mask_b = torch.ones(water_logits.shape[0], dtype=torch.bool, device=water_logits.device)
     else:
         has_mask_b = has_mask.bool()
+    if has_presence is None:
+        has_pres_b = torch.ones(presence_logit.shape[0], dtype=torch.bool, device=presence_logit.device)
+    else:
+        has_pres_b = has_presence.bool()
 
     seg_loss = torch.zeros((), device=water_logits.device, dtype=water_logits.dtype)
     if has_mask_b.any():
@@ -154,7 +159,11 @@ def water_presence_loss(
         dsc = dice_loss(wl, mt)
         seg_loss = bce_weight * bce + dice_weight * dsc
 
-    pres_loss = F.binary_cross_entropy_with_logits(presence_logit, presence_target.float())
+    pres_loss = torch.zeros((), device=presence_logit.device, dtype=presence_logit.dtype)
+    if has_pres_b.any():
+        pres_loss = F.binary_cross_entropy_with_logits(
+            presence_logit[has_pres_b], presence_target[has_pres_b].float()
+        )
     total = seg_loss + presence_weight * pres_loss
     return total, {
         "loss": float(total.detach().item()),
@@ -169,21 +178,38 @@ def export_water_presence_onnx(
     *,
     input_size: tuple[int, int] = (512, 512),
     opset: int = 17,
+    static_batch: bool = False,
 ) -> Path:
     target = Path(out_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     model_eval = model.eval().cpu()
     dummy = torch.zeros((1, 3, int(input_size[1]), int(input_size[0])), dtype=torch.float32)
+    dyn = (
+        None
+        if static_batch
+        else {"images": {0: "batch"}, "water_logits": {0: "batch"}, "presence_logit": {0: "batch"}}
+    )
     torch.onnx.export(
         model_eval,
         dummy,
         str(target),
         input_names=["images"],
         output_names=["water_logits", "presence_logit"],
-        dynamic_axes={"images": {0: "batch"}, "water_logits": {0: "batch"}, "presence_logit": {0: "batch"}},
+        dynamic_axes=dyn,
         opset_version=opset,
     )
     return target
+
+
+def is_segformer_checkpoint(weights: str | Path) -> bool:
+    """Return True when ``weights`` is a saved ``WaterPresenceNet`` SegFormer checkpoint."""
+    ck = torch.load(Path(weights), map_location="cpu", weights_only=False)
+    return (
+        isinstance(ck, dict)
+        and "model" in ck
+        and isinstance(ck.get("config"), dict)
+        and "segformer_config" in ck["config"]
+    )
 
 
 def infer_water_presence(

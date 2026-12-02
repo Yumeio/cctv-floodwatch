@@ -7,7 +7,7 @@ import time
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
 from floodwatch.config.paths import SEED
 from floodwatch.core.io import write_json
@@ -19,7 +19,7 @@ from floodwatch.datasets.submergence import (
     manifest_path,
 )
 from floodwatch.domain.tables import GROUPS, f_bin_edges, num_bins
-from floodwatch.evaluation.submergence import eval_rows, metrics_by
+from floodwatch.evaluation.submergence import eval_rows, fband, metrics_by
 from floodwatch.models.submergence import SubmergenceNet, export_submergence_onnx, interval_nll
 from floodwatch.training.common import amp_dtype, run_dir, set_seed
 from floodwatch.training.common import device as get_device
@@ -51,18 +51,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--backbone",
         default="convnext_tiny",
-        choices=[
-            "yolo_cls",
-            "convnext_atto",
-            "convnext_femto",
-            "convnext_tiny",
-            "convnext_small",
-            "mobilenetv3_large_100",
-            "mobilenetv3_small_100",
-        ],
+        help="yolo_cls or any timm backbone (e.g. convnext_atto, convnext_tiny, repvit_m0_9, mobilenetv4_conv_small.e2400_r224_in1k)",
     )
     ap.add_argument("--channels", default="rgb", choices=["rgb", "rgbm"])
     ap.add_argument("--use-geom", action="store_true")
+    ap.add_argument("--geom-dim", type=int, default=3, choices=[3, 5])
+    ap.add_argument("--mask-dropout", type=float, default=0.20)
     ap.add_argument("--export-onnx", action="store_true")
     ap.add_argument("--epochs", type=int, default=15)
     ap.add_argument("--batch", type=int, default=32)
@@ -73,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--patience", type=int, default=4)
     ap.add_argument("--max-rows", type=int, default=0)
-    ap.add_argument("--balance", default="level", choices=["none", "level"])
+    ap.add_argument("--balance", default="level", choices=["none", "level", "group_band"])
     ap.add_argument("--device", default=None)
     ap.add_argument("--seed", type=int, default=SEED)
     args = ap.parse_args(argv)
@@ -97,6 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     if not tr:
         raise SystemExit("no training rows; run `floodwatch data build submergence`")
 
+    sampler = None
     if args.balance == "level":
         for s in train_sources:
             lv = [int(r["level_native"]) for r in tr if r["source"] == s and r.get("level_native", "") != ""]
@@ -109,12 +104,31 @@ def main(argv: list[str] | None = None) -> int:
                 if r["source"] == s and r.get("level_native", "") != "":
                     r["weight"] = str(weights[s] * raw[int(r["level_native"])] / mean_w)
         weights = {}
+    elif args.balance == "group_band":
+        # Oversample rare (group, fband) buckets (e.g. twowheel, large, and deep B4 >85cm).
+        keys = [(r["group"], fband(0.5 * (float(r["f_lo"]) + float(r["f_hi"])))) for r in tr]
+        counts: dict[tuple[str, int], int] = {}
+        for k in keys:
+            counts[k] = counts.get(k, 0) + 1
+        sample_w = [
+            float(weights.get(r["source"], float(r.get("weight") or 1.0))) * (counts[k] ** -0.65)
+            for r, k in zip(tr, keys)
+        ]
+        sampler = WeightedRandomSampler(sample_w, num_samples=len(tr), replacement=True)
 
     in_channels = 4 if args.channels == "rgbm" else 3
     dl_tr = DataLoader(
-        SubmergenceDataset(tr, train=True, weights=weights, channels=args.channels),
+        SubmergenceDataset(
+            tr,
+            train=True,
+            weights=weights,
+            channels=args.channels,
+            mask_dropout=args.mask_dropout,
+            geom_dim=args.geom_dim,
+        ),
         batch_size=args.batch,
-        shuffle=True,
+        shuffle=(sampler is None),
+        sampler=sampler,
         num_workers=args.workers,
         pin_memory=True,
         drop_last=True,
@@ -122,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     model = SubmergenceNet(
         in_channels=in_channels,
         use_geom=args.use_geom,
+        geom_dim=args.geom_dim,
         backbone_name=args.backbone,
         pretrained_backbone=True,
     ).to(dev)
@@ -132,7 +147,16 @@ def main(argv: list[str] | None = None) -> int:
     scaler = torch.amp.GradScaler("cuda", enabled=(dev.type == "cuda" and dtype == torch.float16))
 
     def _val_score() -> tuple[float, dict]:
-        probs = eval_rows(model, va, dev, args.batch, args.workers, channels=args.channels, use_geom=args.use_geom)
+        probs = eval_rows(
+            model,
+            va,
+            dev,
+            args.batch,
+            args.workers,
+            channels=args.channels,
+            use_geom=args.use_geom,
+            geom_dim=args.geom_dim,
+        )
         m = metrics_by(probs, va, keys=("source",)) if va else {}
         per_src = [m[f"source={s}"]["nll"] for s in train_sources if f"source={s}" in m and m[f"source={s}"]["n"]]
         return (float(np.mean(per_src)) if per_src else float("inf")), m
@@ -185,6 +209,7 @@ def main(argv: list[str] | None = None) -> int:
                         "in_channels": in_channels,
                         "channels": args.channels,
                         "use_geom": bool(args.use_geom),
+                        "geom_dim": int(args.geom_dim),
                         "backbone_name": args.backbone,
                         "eval_resize": True,
                         "train": weights or args.train,
@@ -206,7 +231,16 @@ def main(argv: list[str] | None = None) -> int:
             rows = cap_rows(load_manifest(data_dir, sources=[s], splits=[split]), args.max_rows)
             if not rows:
                 continue
-            probs = eval_rows(model, rows, dev, args.batch, args.workers, channels=args.channels, use_geom=args.use_geom)
+            probs = eval_rows(
+                model,
+                rows,
+                dev,
+                args.batch,
+                args.workers,
+                channels=args.channels,
+                use_geom=args.use_geom,
+                geom_dim=args.geom_dim,
+            )
             result[split][s] = metrics_by(probs, rows, keys=("group",))
     if args.export_onnx:
         onnx_p = export_submergence_onnx(model, rdir / "submergence.onnx")

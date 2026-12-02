@@ -95,6 +95,7 @@ class SubmergenceNet(nn.Module):
         self.num_bins = num_bins_ or num_bins()
         self.in_channels = int(in_channels)
         self.use_geom = bool(use_geom)
+        self.geom_dim = int(geom_dim)
         self.backbone_name = str(backbone_name)
         if backbone is None:
             if self.backbone_name == "yolo_cls":
@@ -128,7 +129,7 @@ class SubmergenceNet(nn.Module):
         parts = [h, self.group_emb(group)]
         if self.geom_mlp is not None:
             if geom is None:
-                geom = torch.zeros((x.shape[0], 3), device=x.device, dtype=h.dtype)
+                geom = torch.zeros((x.shape[0], self.geom_dim), device=x.device, dtype=h.dtype)
             parts.append(self.geom_mlp(geom.to(device=x.device, dtype=h.dtype)))
         return self.head(self.drop(torch.cat(parts, 1)))
 
@@ -248,7 +249,7 @@ def export_submergence_onnx(
     x = torch.zeros((1, m.in_channels, int(size), int(size)), dtype=torch.float32)
     g = torch.zeros((1,), dtype=torch.long)
     if m.use_geom:
-        geom = torch.zeros((1, 3), dtype=torch.float32)
+        geom = torch.zeros((1, m.geom_dim), dtype=torch.float32)
         inputs: tuple[torch.Tensor, ...] = (x, g, geom)
         input_names = ["crops", "groups", "geom"]
         dyn = {"crops": {0: "batch"}, "groups": {0: "batch"}, "geom": {0: "batch"}, "logits": {0: "batch"}}

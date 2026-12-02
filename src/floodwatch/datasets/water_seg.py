@@ -31,7 +31,7 @@ def load_water_manifest(data_dir: str | Path | None = None, split: str | None = 
 
 
 class WaterPresenceDataset(Dataset):
-    """Returns ``(image_tensor[3,H,W], mask_tensor[1,H,W], presence_target, has_mask, source)``."""
+    """Returns ``(image_tensor[3,H,W], mask_tensor[1,H,W], presence_target, has_mask, has_presence, source)``."""
 
     def __init__(
         self,
@@ -88,4 +88,13 @@ class WaterPresenceDataset(Dataset):
         m_t = torch.from_numpy(mask_arr).unsqueeze(0)
         wf = float(r.get("water_fraction") or float(mask_arr.mean()))
         is_flooded = 1.0 if (r.get("label") in ("water", "flooded") or wf > 0.0) else 0.0
-        return x, m_t, torch.tensor(is_flooded, dtype=torch.float32), torch.tensor(has_mask, dtype=torch.bool), r.get("source", "")
+        hp_raw = r.get("has_presence")
+        has_presence = True if hp_raw in (None, "") else str(hp_raw).strip().lower() not in ("0", "false", "no")
+        return (
+            x,
+            m_t,
+            torch.tensor(is_flooded, dtype=torch.float32),
+            torch.tensor(has_mask, dtype=torch.bool),
+            torch.tensor(has_presence, dtype=torch.bool),
+            r.get("source", ""),
+        )

@@ -18,9 +18,10 @@
     "max_rel_width_80": 0.62,
     "truncation_margin_px": 2.0,
     "water_contact_min": 0.05,
-    "min_mask_fraction_for_contact": 0.02,
+    "min_mask_fraction_for_contact": 0.06,
     "dedupe_iou": 0.55,
     "vehicle_containment_ratio": 0.70,
+    "vehicle_cross_class_iou": 0.60,
     "rider_overlap_ratio": 0.30
   },
   "max_objects": 12,

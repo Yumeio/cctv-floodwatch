@@ -33,7 +33,7 @@ def _eval_multitask(model: WaterPresenceNet, loader: DataLoader, dev: torch.devi
     y_true_p: list[int] = []
     y_pred_p: list[int] = []
     with torch.no_grad():
-        for x, mask_t, pres_t, has_mask, _src in loader:
+        for x, mask_t, pres_t, has_mask, has_presence, _src in loader:
             x = x.to(dev, non_blocking=True)
             with torch.amp.autocast(dev.type, dtype=amp_dtype(dev), enabled=dev.type == "cuda"):
                 wl, pl = model(x)
@@ -46,9 +46,11 @@ def _eval_multitask(model: WaterPresenceNet, loader: DataLoader, dev: torch.devi
                 fp += int(np.logical_and(pm, ~gm).sum())
                 fn += int(np.logical_and(~pm, gm).sum())
                 tn += int(np.logical_and(~pm, ~gm).sum())
-            pp = (torch.sigmoid(pl) >= 0.5).cpu().numpy().astype(int)
-            y_pred_p.extend(pp.tolist())
-            y_true_p.extend(pres_t.numpy().astype(int).tolist())
+            hp = has_presence.numpy().astype(bool)
+            if hp.any():
+                pp = (torch.sigmoid(pl) >= 0.5).cpu().numpy().astype(int)[hp]
+                y_pred_p.extend(pp.tolist())
+                y_true_p.extend(pres_t.numpy().astype(int)[hp].tolist())
     water_iou = tp / max(tp + fp + fn, 1)
     prf = binary_prf(y_true_p, y_pred_p) if y_true_p else {}
     return {
@@ -97,14 +99,22 @@ def _train_segformer(args) -> int:
         model.train()
         tot_loss = 0.0
         nb = 0
-        for x, mask_t, pres_t, has_mask, _src in dl_tr:
+        for x, mask_t, pres_t, has_mask, has_presence, _src in dl_tr:
             x = x.to(dev, non_blocking=True)
             mask_t = mask_t.to(dev, non_blocking=True)
             pres_t = pres_t.to(dev, non_blocking=True)
             has_mask = has_mask.to(dev, non_blocking=True)
+            has_presence = has_presence.to(dev, non_blocking=True)
             with torch.amp.autocast(dev.type, dtype=dtype, enabled=dev.type == "cuda"):
                 wl, pl = model(x)
-                loss, _ = water_presence_loss(wl.float(), pl.float(), mask_t, pres_t, has_mask=has_mask)
+                loss, _ = water_presence_loss(
+                    wl.float(),
+                    pl.float(),
+                    mask_t,
+                    pres_t,
+                    has_mask=has_mask,
+                    has_presence=has_presence,
+                )
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.step(opt)
@@ -156,7 +166,12 @@ def _train_segformer(args) -> int:
         "history": history,
     }
     if args.export_onnx:
-        onnx_p = export_water_presence_onnx(model, rdir / "water_presence.onnx", input_size=size)
+        onnx_p = export_water_presence_onnx(
+            model,
+            rdir / "water_presence.onnx",
+            input_size=size,
+            static_batch=bool(args.static_onnx),
+        )
         result["onnx"] = str(onnx_p)
     write_json(rdir / "metrics.json", result)
     print(json.dumps({"val_iou": result["val_iou"], "test_iou": test_m["water_iou"], "gates": result["gates"]}, indent=2))
@@ -213,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=SEED)
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--export-onnx", action="store_true")
+    ap.add_argument("--static-onnx", action="store_true", help="export static batch=1 ONNX for TensorRT/NPU")
     args = ap.parse_args(argv)
     if args.arch in ("segformer_b0", "segformer_b1", "segformer_b2"):
         return _train_segformer(args)

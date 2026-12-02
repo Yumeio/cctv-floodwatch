@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -42,18 +43,24 @@ class AnalysisResult:
     detections: list[dict[str, Any]] = field(default_factory=list)
     evidence_dropped: list[dict[str, Any]] = field(default_factory=list)
     segment_estimates: list[dict[str, Any]] = field(default_factory=list)
+    timings: dict[str, float] = field(default_factory=dict)
 
 
 Result = AnalysisResult
 
 
-def merge_detections(primary: Sequence[dict], secondary: Sequence[dict], iou: float = 0.5) -> list[dict]:
+def merge_detections(
+    primary: Sequence[dict],
+    secondary: Sequence[dict],
+    iou: float = 0.5,
+    cross_class_iou: float = 0.60,
+) -> list[dict]:
     """Merge primary and secondary detections with duplicate & vehicle-containment suppression."""
     merged = [dict(d) for d in primary]
     for d in secondary:
         if not any(iou_xyxy(d["box"], p["box"]) >= iou for p in primary):
             merged.append(dict(d))
-    return suppress_contained_vehicles(dedupe_detections(merged))
+    return suppress_contained_vehicles(dedupe_detections(merged), cross_class_iou=cross_class_iou)
 
 
 def _clip_box(box: Sequence[float], w: int, h: int) -> list[float]:
@@ -108,10 +115,10 @@ class FloodAnalyzer:
         self.scene = scene
         self.detector = detector
         self.head = head
-        self.cfg = fusion_cfg or load_config()
-        self.rule = rule if rule is not None else flood_rule.load_rule()
-        self.calibration = calibration
         self.versions = dict(versions or {})
+        self.cfg = fusion_cfg or load_config()
+        self.rule = rule if rule is not None else flood_rule.load_rule(flood_rule.default_rule_path(self.versions))
+        self.calibration = calibration
         self.quality_fn = quality_fn
         self.table_provenance = table_provenance
         self.scene_calibration = scene_calibration
@@ -127,6 +134,7 @@ class FloodAnalyzer:
         dets: Sequence[dict[str, Any]],
         water_mask: np.ndarray | None,
         water_fraction: float | None,
+        timings: dict[str, float] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         W, H = image.size
         cfg = self.cfg
@@ -134,6 +142,7 @@ class FloodAnalyzer:
         cleaned = suppress_contained_vehicles(
             dedupe_detections(dets, iou_thr=float(ecfg.get("dedupe_iou", 0.55))),
             containment_ratio=float(ecfg.get("vehicle_containment_ratio", 0.70)),
+            cross_class_iou=float(ecfg.get("vehicle_cross_class_iou", 0.60)),
         )
         keep: list[dict[str, Any]] = []
         for d in cleaned:
@@ -169,9 +178,13 @@ class FloodAnalyzer:
             bw = max(k["box"][2] - k["box"][0], 1.0)
             bh = max(k["box"][3] - k["box"][1], 1.0)
             wc = box_water_contact(k["box"], water_mask)
-            geom_features.append([bw / bh, bh / max(float(H), 1.0), 0.5 if wc is None else wc])
+            box_mask = _crop_mask(water_mask, k["box"], (W, H))
+            bwr = float((box_mask > 0).mean()) if (box_mask is not None and box_mask.size) else (0.5 if wc is None else wc)
+            bottom_y_norm = float(k["box"][3]) / max(float(H), 1.0)
+            geom_features.append([bw / bh, bh / max(float(H), 1.0), 0.5 if wc is None else wc, bottom_y_norm, bwr])
 
         groups = [k["group"] for k, _ in valid_pairs]
+        t_head = time.perf_counter()
         try:
             probs = np.asarray(
                 self.head(crops, groups, water_crops=water_crops, geom_features=geom_features),
@@ -179,6 +192,8 @@ class FloodAnalyzer:
             )
         except TypeError:
             probs = np.asarray(self.head(crops, groups), dtype=float)
+        if timings is not None:
+            timings["head_ms"] = round((time.perf_counter() - t_head) * 1000.0, 3)
 
         from floodwatch.models.submergence import cm_quantiles
 
@@ -445,14 +460,34 @@ class FloodAnalyzer:
         t_sec: float | None = None,
         source_type: str | None = None,
     ) -> AnalysisResult:
+        t0 = time.perf_counter()
+        timings: dict[str, float] = {"quality_ms": 0.0, "scene_ms": 0.0, "detector_ms": 0.0, "head_ms": 0.0}
         rgb = image.convert("RGB")
         W, H = rgb.size
         src_t = source_type or ("image" if frame is None else "video")
         rec = schema_rec.empty_record(src_t, name, frame, t_sec)
         rec["model_versions"] = dict(self.versions)
 
+        def _finish(
+            water_mask: np.ndarray | None = None,
+            detections: Sequence[dict[str, Any]] = (),
+            evidence_dropped: Sequence[dict[str, Any]] = (),
+            segment_estimates: Sequence[dict[str, Any]] = (),
+        ) -> AnalysisResult:
+            timings["total_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
+            return AnalysisResult(
+                rec,
+                water_mask=water_mask,
+                detections=list(detections),
+                evidence_dropped=list(evidence_dropped),
+                segment_estimates=list(segment_estimates),
+                timings=dict(timings),
+            )
+
         if self.quality_fn is not None:
+            tq = time.perf_counter()
             q = self.quality_fn(rgb)
+            timings["quality_ms"] = round((time.perf_counter() - tq) * 1000.0, 3)
             rec["quality"] = {
                 "flags": list(q.get("flags", [])),
                 "hard_reject": bool(q.get("hard_reject")),
@@ -461,9 +496,11 @@ class FloodAnalyzer:
             if rec["quality"]["hard_reject"]:
                 rec["abstain"] = {"reason": "quality_rejected", "detail": q.get("null_reason")}
                 schema_rec.validate(rec, scale=self.scale)
-                return AnalysisResult(rec)
+                return _finish()
 
+        ts = time.perf_counter()
         sc = self.scene(rgb)
+        timings["scene_ms"] = round((time.perf_counter() - ts) * 1000.0, 3)
         presence, wf, water_mask = sc.get("presence"), sc.get("water_fraction"), sc.get("water_mask")
         verdict = flood_rule.decide(self.rule, presence, wf)
         rec["flood"].update(
@@ -478,7 +515,7 @@ class FloodAnalyzer:
         if verdict["is_flooded"] is None:
             rec["abstain"] = {"reason": "out_of_domain", "detail": "scene models produced no output"}
             schema_rec.validate(rec, scale=self.scale)
-            return AnalysisResult(rec, water_mask=water_mask)
+            return _finish(water_mask=water_mask)
 
         scene_prediction = (
             scene_depth.apply(self.scene_calibration, wf)
@@ -486,8 +523,10 @@ class FloodAnalyzer:
             else None
         )
 
+        td = time.perf_counter()
         dets = self.detector(rgb)
-        evidence, dropped = self._extract_evidence(rgb, dets, water_mask, wf)
+        timings["detector_ms"] = round((time.perf_counter() - td) * 1000.0, 3)
+        evidence, dropped = self._extract_evidence(rgb, dets, water_mask, wf, timings=timings)
         if dropped:
             rec["quality"]["flags"].append(f"evidence_dropped:{len(dropped)}")
         fused = fuse(evidence, (H, W), self.cfg, tables=self.tables) if evidence else None
@@ -511,7 +550,7 @@ class FloodAnalyzer:
             else:
                 rec["level"] = schema_rec.level_block(0.0, scale=self.scale)
                 schema_rec.validate(rec, scale=self.scale)
-                return AnalysisResult(rec, water_mask=water_mask, detections=list(dets), evidence_dropped=dropped)
+                return _finish(water_mask=water_mask, detections=dets, evidence_dropped=dropped)
 
         seg_est = self._segment_estimates(water_mask)
 
@@ -534,7 +573,7 @@ class FloodAnalyzer:
                     "bound_cm": bound,
                 }
                 schema_rec.validate(rec, scale=self.scale)
-                return AnalysisResult(rec, water_mask=water_mask, detections=list(dets), evidence_dropped=dropped, segment_estimates=seg_est)
+                return _finish(water_mask=water_mask, detections=dets, evidence_dropped=dropped, segment_estimates=seg_est)
 
             if self.prefer_scene or fused is None:
                 rec["depth"] = self._scene_depth_block(scene_prediction, water_mask)
@@ -551,7 +590,7 @@ class FloodAnalyzer:
                     rec["quality"]["flags"].append("vehicle_static_disagreement")
                 rec["level"] = schema_rec.level_block(rec["depth"]["estimate_cm"], scale=self.scale)
                 schema_rec.validate(rec, scale=self.scale)
-                return AnalysisResult(rec, water_mask=water_mask, detections=list(dets), evidence_dropped=dropped, segment_estimates=seg_est)
+                return _finish(water_mask=water_mask, detections=dets, evidence_dropped=dropped, segment_estimates=seg_est)
 
         if fused is None:
             seg_block = self._segment_depth_block(seg_est)
@@ -560,14 +599,14 @@ class FloodAnalyzer:
                 self._segment_flags(rec, seg_est)
                 rec["level"] = schema_rec.level_block(seg_block["estimate_cm"], scale=self.scale)
                 schema_rec.validate(rec, scale=self.scale)
-                return AnalysisResult(rec, water_mask=water_mask, detections=list(dets), evidence_dropped=dropped, segment_estimates=seg_est)
+                return _finish(water_mask=water_mask, detections=dets, evidence_dropped=dropped, segment_estimates=seg_est)
             self._segment_flags(rec, seg_est)
             rec["abstain"] = {
                 "reason": "no_reference_object",
                 "detail": "flooded scene without a usable person/vehicle or vertical reference",
             }
             schema_rec.validate(rec, scale=self.scale)
-            return AnalysisResult(rec, water_mask=water_mask, detections=list(dets), evidence_dropped=dropped, segment_estimates=seg_est)
+            return _finish(water_mask=water_mask, detections=dets, evidence_dropped=dropped, segment_estimates=seg_est)
 
         est = fused["estimate_cm"]
         lo, hi = calib.apply(self.calibration, est, *fused["interval_cm"])
@@ -587,7 +626,7 @@ class FloodAnalyzer:
         self._segment_flags(rec, seg_est)
         rec["level"] = schema_rec.level_block(rec["depth"]["estimate_cm"], scale=self.scale)
         schema_rec.validate(rec, scale=self.scale)
-        return AnalysisResult(rec, water_mask=water_mask, detections=list(dets), evidence_dropped=dropped, segment_estimates=seg_est)
+        return _finish(water_mask=water_mask, detections=dets, evidence_dropped=dropped, segment_estimates=seg_est)
 
 
 Analyzer = FloodAnalyzer

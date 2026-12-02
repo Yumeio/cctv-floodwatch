@@ -40,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Golden-set Schema 3.0 smoke test.")
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--device", default=None)
+    ap.add_argument("--runtime", choices=["pytorch", "onnx", "trt"], default="pytorch")
+    ap.add_argument("--hybrid", action="store_true", help="use models/manifest_hybrid.json")
     ap.add_argument("--head", default=None)
     ap.add_argument("--out", default=str(paths.reports / "smoke_test.json"))
     args = ap.parse_args(argv)
@@ -49,36 +51,62 @@ def main(argv: list[str] | None = None) -> int:
         print("no test images found; run `floodwatch data build presence`", file=sys.stderr)
         return 2
 
+    import numpy as np
     from PIL import Image
 
     from floodwatch.models.registry import ModelNotFoundError
+    from floodwatch.runtime import flood_rule
     from floodwatch.runtime.analyzer import FloodAnalyzer
     from floodwatch.runtime.fusion import load_config
     from floodwatch.runtime.stages import load_stages
 
     cfg = dict(load_config())
     try:
-        stages = load_stages(head=args.head, device=args.device, cfg=cfg, paths=paths)
+        stages = load_stages(
+            head=args.head,
+            device=args.device,
+            cfg=cfg,
+            paths=paths,
+            runtime_backend=args.runtime,
+            hybrid=args.hybrid,
+        )
     except ModelNotFoundError as exc:
         print(f"cannot start: {exc}", file=sys.stderr)
         return 2
-    analyzer = FloodAnalyzer(stages.scene, stages.detector, stages.head, fusion_cfg=cfg, versions=stages.versions)
+    rule = flood_rule.load_rule(flood_rule.default_rule_path(stages.versions, paths.configs))
+    analyzer = FloodAnalyzer(
+        stages.scene,
+        stages.detector,
+        stages.head,
+        fusion_cfg=cfg,
+        rule=rule,
+        versions=stages.versions,
+    )
 
-    records, failures = [], []
+    records, failures, timings = [], [], []
     for r in rows:
         p = resolve_asset(r["path"], paths)
         try:
             with Image.open(p) as im:
-                records.append(analyzer.analyze(im, name=p.name).record)
+                res = analyzer.analyze(im, name=p.name)
+                records.append(res.record)
+                timings.append(res.timings)
         except Exception as exc:
             failures.append({"image": str(p), "error": repr(exc)[:400]})
 
+    total_ms = [t["total_ms"] for t in timings if "total_ms" in t]
+    mean_ms = float(np.mean(total_ms)) if total_ms else 0.0
     result = {
         "generated_at": now_iso(),
         "limit": args.limit,
+        "runtime": args.runtime,
         "images": len(rows),
         "passed": len(records),
         "failed": len(failures),
+        "latency": {
+            "mean_ms": round(mean_ms, 2),
+            "fps": round(1000.0 / mean_ms, 2) if mean_ms > 0 else 0.0,
+        },
         "summary": summarize(records),
         "failures": failures,
     }

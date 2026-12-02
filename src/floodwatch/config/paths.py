@@ -117,13 +117,17 @@ def ensure_dirs() -> None:
 
 
 def relpath(path: Path, root: Path | None = None) -> str:
-    """Path relative to ROOT (or DATA) with forward slashes."""
+    """Path relative to ROOT (or ``data/...`` relative to DATA) with forward slashes."""
     p = Path(path).resolve()
-    base = (root or get_paths().root).resolve()
+    paths = get_paths()
+    base = (root or paths.root).resolve()
     try:
-        return str(p.relative_to(base)).replace("\\", "/")
+        return p.relative_to(base).as_posix()
     except ValueError:
-        return str(p).replace("\\", "/")
+        try:
+            return "data/" + p.relative_to(paths.data.resolve()).as_posix()
+        except ValueError:
+            return p.as_posix()
 
 
 def resolve(rel: str | Path) -> Path:

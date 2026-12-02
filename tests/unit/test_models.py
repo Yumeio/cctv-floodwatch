@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
@@ -116,3 +118,235 @@ def test_trt_segmenter_bgr_contract_and_probability_map():
 
     p2 = probability_map(np.array([[[[2.0, -2.0]]]], dtype=np.float32).transpose(0, 3, 1, 2))
     assert p2.shape == (1, 1) and float(p2[0, 0]) < 0.1
+
+
+def test_v2_unified_detector_keeps_all_6_classes_and_auto_selects_segformer(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from floodwatch.runtime import stages as stages_mod
+
+    class _FakeBoxes:
+        def __init__(self):
+            self.cls = torch.tensor([0.0, 2.0, 5.0])
+            self.conf = torch.tensor([0.9, 0.85, 0.88])
+            self.xyxy = torch.tensor([[10.0, 10.0, 60.0, 140.0], [100.0, 80.0, 180.0, 160.0], [200.0, 50.0, 360.0, 220.0]])
+
+    class _FakeYolo:
+        names = {0: "person", 1: "bicycle", 2: "motorcycle", 3: "car", 4: "bus", 5: "truck"}
+
+        def predict(self, *args, **kwargs):
+            return [SimpleNamespace(boxes=_FakeBoxes(), names=self.names)]
+
+    for fname in ("water_presence.pt", "detector.pt", "submergence.pt"):
+        (tmp_path / fname).write_bytes(b"stub")
+    write_json(
+        tmp_path / "manifest.json",
+        {
+            "version": 2,
+            "models": {
+                "water_presence": {"file": "water_presence.pt", "kind": "segformer_multitask"},
+                "detector": {"file": "detector.pt", "kind": "yolo_det"},
+                "submergence": {"file": "submergence.pt", "kind": "torch_submergence"},
+            },
+        },
+    )
+
+    reg = ModelRegistry(root=tmp_path)
+    monkeypatch.setattr(reg, "load_yolo", lambda name: _FakeYolo())
+    cfg = {
+        "detector": {
+            "conf": 0.25,
+            "detector_classes": ["person", "bicycle", "car", "bus"],
+            "aux_classes": ["motorcycle", "truck"],
+            "use_aux_detector": True,
+        },
+        "evidence": {},
+    }
+    det = stages_mod.ObjectDetector(reg, "cpu", cfg)
+    assert det.aux is None
+    assert set(det.all_classes) == {"person", "bicycle", "motorcycle", "car", "bus", "truck"}
+    preds = det(Image.new("RGB", (400, 300)))
+    assert {d["cls"] for d in preds} == {"person", "motorcycle", "truck"}
+
+    # Auto-select segformer_multitask when water_presence exists and scene_config is None.
+    monkeypatch.setattr(stages_mod, "HeadRunner", lambda path, dev: SimpleNamespace(ckpt=path, config={}, in_channels=3))
+    monkeypatch.setattr(stages_mod, "MultiTaskWaterPresenceStage", lambda ckpt, dev: SimpleNamespace(ckpt=ckpt))
+    loaded = stages_mod.load_stages(device="cpu", cfg=cfg, registry=reg, scene_config=None)
+    assert loaded.versions["water_presence"]["path"].endswith("water_presence.pt")
+    assert getattr(loaded.scene, "ckpt", None) == tmp_path / "water_presence.pt"
+
+
+def test_onnx_registry_and_stage_runners(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from floodwatch.runtime import onnx_stages
+    from floodwatch.runtime import stages as stages_mod
+
+    for fname in ("water_presence.pt", "water_presence.onnx", "detector.pt", "detector.onnx", "submergence.pt", "submergence.onnx"):
+        (tmp_path / fname).write_bytes(b"stub")
+    write_json(
+        tmp_path / "manifest.json",
+        {
+            "version": 2,
+            "models": {
+                "water_presence": {"file": "water_presence.pt", "kind": "segformer_multitask", "onnx": "water_presence.onnx"},
+                "detector": {"file": "detector.pt", "kind": "yolo_det", "onnx": "detector.onnx"},
+                "submergence": {"file": "submergence.pt", "kind": "torch_submergence", "onnx": "submergence.onnx"},
+            },
+        },
+    )
+    reg = ModelRegistry(root=tmp_path)
+    assert reg.onnx_path("water_presence") == tmp_path / "water_presence.onnx"
+    assert reg.onnx_path("detector") == tmp_path / "detector.onnx"
+    assert reg.onnx_path("submergence") == tmp_path / "submergence.onnx"
+
+    class _FakeSess:
+        def __init__(self, kind: str):
+            self.kind = kind
+
+        def get_providers(self):
+            return ["CPUExecutionProvider"]
+
+        def get_modelmeta(self):
+            return SimpleNamespace(custom_metadata_map={"names": "{0: 'person', 2: 'motorcycle', 5: 'truck'}"})
+
+        def get_inputs(self):
+            if self.kind == "water":
+                return [SimpleNamespace(name="images", shape=["batch", 3, 64, 64])]
+            if self.kind == "det":
+                return [SimpleNamespace(name="images", shape=[1, 3, 64, 64])]
+            return [
+                SimpleNamespace(name="crops", shape=["batch", 3, 32, 32]),
+                SimpleNamespace(name="groups", shape=["batch"]),
+                SimpleNamespace(name="geom", shape=["batch", 3]),
+            ]
+
+        def get_outputs(self):
+            return [SimpleNamespace(shape=["batch", 19])]
+
+        def run(self, _outs, feed):
+            if self.kind == "water":
+                wl = np.full((1, 1, 64, 64), 2.0, dtype=np.float32)
+                pl = np.array([3.0], dtype=np.float32)
+                return [wl, pl]
+            if self.kind == "det":
+                out = np.zeros((1, 10, 4), dtype=np.float32)
+                out[0, :4, 0] = [32.0, 32.0, 20.0, 40.0]
+                out[0, 6, 0] = 0.9  # class 2 -> motorcycle
+                return [out]
+            b = feed["crops"].shape[0]
+            return [np.zeros((b, 19), dtype=np.float32)]
+
+    def _fake_ort_session(path, device):
+        name = Path(path).name
+        if "water" in name:
+            return _FakeSess("water"), "onnxruntime-cpu"
+        if "detector" in name:
+            return _FakeSess("det"), "onnxruntime-cpu"
+        return _FakeSess("sub"), "onnxruntime-cpu"
+
+    monkeypatch.setattr(onnx_stages, "_ort_session", _fake_ort_session)
+    cfg = {
+        "detector": {"conf": 0.25, "detector_classes": ["person", "bicycle", "car", "bus"], "aux_classes": ["motorcycle", "truck"]},
+        "evidence": {},
+        "version": 2,
+    }
+    loaded = stages_mod.load_stages(device="cpu", cfg=cfg, registry=reg, runtime_backend="onnx")
+    assert loaded.versions["runtime_backend"] == "onnx"
+    assert loaded.versions["water_presence"]["backend"] == "onnxruntime-cpu"
+    assert loaded.versions["detector"]["backend"] == "onnxruntime-cpu"
+    assert loaded.versions["submergence_head"]["backend"] == "onnxruntime-cpu"
+
+    im = Image.new("RGB", (64, 64))
+    sc = loaded.scene(im)
+    assert sc["presence"] > 0.9 and sc["water_fraction"] == 1.0
+    dets = loaded.detector(im)
+    assert len(dets) == 1 and dets[0]["cls"] == "motorcycle"
+    probs = loaded.head([im], ["person"], geom_features=[[0.5, 0.3, 0.8]])
+    assert probs.shape == (1, 19) and abs(float(probs.sum()) - 1.0) < 1e-5
+
+    from floodwatch.runtime import flood_rule
+    from floodwatch.runtime.analyzer import FloodAnalyzer
+
+    assert flood_rule.default_rule_path(loaded.versions, Path("configs")).name == "flood_rule_v2.json"
+    assert flood_rule.default_rule_path({}, Path("configs")).name == "flood_rule.json"
+    an_auto = FloodAnalyzer(lambda _im: {"presence": 0.5, "water_fraction": 0.2, "water_mask": None}, lambda _im: [], lambda *_a, **_kw: np.zeros((0, 19)), versions=loaded.versions)
+    assert an_auto.rule["kind"] == "logistic"
+
+    # Verify custom manifest & build_registry(hybrid=True) resolution.
+    write_json(
+        tmp_path / "manifest_hybrid.json",
+        {
+            "version": "hybrid",
+            "models": {
+                "water_presence": {"file": "water_presence.pt", "kind": "segformer_multitask"},
+                "detector": {"file": "detector.pt", "kind": "yolo_det"},
+                "submergence": {"file": "submergence.pt", "kind": "torch_submergence", "onnx": "submergence.onnx"},
+            },
+        },
+    )
+    hreg = stages_mod.build_registry(tmp_path, hybrid=True)
+    assert hreg.onnx_path("submergence") == tmp_path / "submergence.onnx"
+
+    # Verify engine_path resolution & runtime_backend='trt' via injected TrtEngineSession.
+    for eng_name in ("water_presence_fp16.engine", "detector_fp16.engine", "submergence_fp16.engine"):
+        (tmp_path / eng_name).write_bytes(b"engine")
+    assert reg.engine_path("water_presence") == tmp_path / "water_presence_fp16.engine"
+    assert reg.engine_path("detector") == tmp_path / "detector_fp16.engine"
+    assert reg.engine_path("submergence") == tmp_path / "submergence_fp16.engine"
+
+    from floodwatch.runtime import trt_stages
+
+    monkeypatch.setattr(trt_stages, "TrtEngineSession", lambda eng, dev, onnx_path=None: _fake_ort_session(onnx_path or eng, dev)[0])
+    trt_loaded = stages_mod.load_stages(device="cuda:0", cfg=cfg, registry=reg, runtime_backend="trt")
+    assert trt_loaded.versions["runtime_backend"] == "trt"
+    assert trt_loaded.versions["water_presence"]["backend"] == "tensorrt_fp16"
+    assert trt_loaded.versions["detector"]["backend"] == "tensorrt_fp16"
+    assert trt_loaded.versions["submergence_head"]["backend"] == "tensorrt_fp16"
+
+
+def test_v2_supports_odu_scene_segmenter_and_trt_cache_rebuild(tmp_path, monkeypatch):
+    from floodwatch.models import trt_segmenter as ts_mod
+    from floodwatch.runtime import stages as stages_mod
+
+    wrapper = stages_mod._PresenceWithSegmenterStage(
+        lambda _im: {"presence": 0.85, "water_fraction": 0.1},
+        type("Seg", (), {"predict": staticmethod(lambda _im: {"fraction": 0.33, "mask": np.ones((4, 4), dtype=np.uint8), "backend": "tensorrt"})})(),
+        water_model="odu_test",
+    )
+    out = wrapper(Image.new("RGB", (8, 8)))
+    assert out["presence"] == 0.85 and out["water_fraction"] == 0.33 and out["water_backend"] == "tensorrt"
+
+    eng = tmp_path / "odu_old.engine"
+    eng.write_bytes(b"old")
+    onx = tmp_path / "odu.onnx"
+    onx.write_bytes(b"onnx")
+    monkeypatch.setattr(ts_mod.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+
+    class _FakeTRT:
+        __version__ = "10.99.0"
+
+    import sys
+
+    monkeypatch.setitem(sys.modules, "tensorrt", _FakeTRT)
+
+    def fake_backend(path, dev):
+        if Path(path) == eng:
+            raise RuntimeError("incompatible engine")
+        return type("FakeBE", (), {"name": "tensorrt", "infer": lambda _s, b: np.zeros((1, 384, 512, 1), dtype=np.float32)})()
+
+    monkeypatch.setattr(ts_mod, "_TensorRTBackend", fake_backend)
+    from floodwatch.runtime import trt_stages
+
+    built: list[Path] = []
+    monkeypatch.setattr(
+        trt_stages,
+        "build_trt_engine",
+        lambda src, dst, **_kw: (Path(dst).write_bytes(b"rebuilt"), built.append(Path(dst)))[1],
+    )
+    seg1 = ts_mod.TrtOnnxSegmenter(eng, onnx_path=onx, device=0)
+    assert seg1.backend == "tensorrt" and len(built) == 1
+    assert "rebuilt_from_onnx" in seg1.backend_detail
+    # Second init should load rebuilt cache immediately without triggering rebuild or trying old incompatible engine.
+    seg2 = ts_mod.TrtOnnxSegmenter(eng, onnx_path=onx, device=0)
+    assert seg2.backend == "tensorrt" and len(built) == 1

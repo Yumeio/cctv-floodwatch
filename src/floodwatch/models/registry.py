@@ -32,18 +32,29 @@ class ModelSpec:
     name: str
     file: str
     kind: str
+    onnx: str | None = None
+    engine: str | None = None
 
 
 def load_specs(manifest: Path) -> tuple[ModelSpec, ...]:
     if not manifest.is_file():
         raise ModelNotFoundError(f"model manifest not found: {manifest}")
     entries = json.loads(manifest.read_text(encoding="utf-8"))["models"]
-    return tuple(ModelSpec(name, m["file"], m["kind"]) for name, m in entries.items())
+    return tuple(
+        ModelSpec(name, m["file"], m["kind"], m.get("onnx"), m.get("engine"))
+        for name, m in entries.items()
+    )
 
 
 class ModelRegistry:
-    def __init__(self, root: str | Path | None = None, specs: Iterable[ModelSpec] | None = None):
+    def __init__(
+        self,
+        root: str | Path | None = None,
+        specs: Iterable[ModelSpec] | None = None,
+        manifest: str | Path | None = None,
+    ):
         self.root = Path(root) if root is not None else get_paths().models
+        self._manifest = Path(manifest) if manifest is not None else None
         self._specs: dict[str, ModelSpec] | None = (
             None if specs is None else {s.name: s for s in specs}
         )
@@ -52,7 +63,8 @@ class ModelRegistry:
     @property
     def specs(self) -> dict[str, ModelSpec]:
         if self._specs is None:
-            self._specs = {s.name: s for s in load_specs(self.root / "manifest.json")}
+            manifest_path = self._manifest if self._manifest is not None else (self.root / "manifest.json")
+            self._specs = {s.name: s for s in load_specs(manifest_path)}
         return self._specs
 
     def resolve_key(self, name: str) -> str:
@@ -73,6 +85,25 @@ class ModelRegistry:
 
     def path(self, name: str) -> Path:
         return self.root / self.spec(name).file
+
+    def onnx_path(self, name: str) -> Path | None:
+        spec = self.spec(name)
+        if spec.onnx:
+            cand = self.root / spec.onnx
+            return cand if cand.is_file() else None
+        cand = self.path(name).with_suffix(".onnx")
+        return cand if cand.is_file() else None
+
+    def engine_path(self, name: str) -> Path | None:
+        spec = self.spec(name)
+        if spec.engine:
+            cand = self.root / spec.engine
+            return cand if cand.is_file() else None
+        stem = self.path(name).with_suffix("")
+        for cand in (Path(f"{stem}_fp16.engine"), stem.with_suffix(".engine")):
+            if cand.is_file():
+                return cand
+        return None
 
     def exists(self, name: str) -> bool:
         try:

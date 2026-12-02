@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 
 from floodwatch.config.paths import IMAGE_EXTS, VIDEO_EXTS, get_paths, resolve_asset
@@ -33,6 +34,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-frames", type=int, default=None, help="stream only: stop after N frames")
     p.add_argument("--max-seconds", type=float, default=None, help="stream only: stop after N seconds")
     p.add_argument("--device", default=None, help="cpu, cuda:0 ...")
+    p.add_argument("--runtime", choices=["pytorch", "onnx", "trt"], default="pytorch", help="inference runtime backend")
+    p.add_argument(
+        "--hybrid",
+        action="store_true",
+        help="use manifest_hybrid.json (v1 scene/detector + coco aux + v2 ConvNeXt submergence)",
+    )
     p.add_argument("--quiet", action="store_true")
     return p
 
@@ -64,8 +71,17 @@ def _build_analyzer(args):
         except json.JSONDecodeError as exc:
             raise ValueError(f"{sc_path}: invalid scene config JSON: {exc}") from exc
 
-    stages = load_stages(head=args.head, device=args.device, cfg=cfg, scene_config=scene_config, paths=paths)
-    rule = flood_rule.load_rule(args.flood_rule)
+    stages = load_stages(
+        head=args.head,
+        device=args.device,
+        cfg=cfg,
+        scene_config=scene_config,
+        paths=paths,
+        runtime_backend=args.runtime,
+        hybrid=args.hybrid,
+    )
+    rule_path = args.flood_rule or flood_rule.default_rule_path(stages.versions, paths.configs)
+    rule = flood_rule.load_rule(rule_path)
     cal = conformal.load(args.calibration) if args.calibration else None
     versions = {
         **stages.versions,
@@ -128,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
             moving_camera=args.moving_camera,
         )
     )
+    t_start = time.perf_counter()
     if is_stream:
         run_stream(
             analyzer,
@@ -152,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         code = run_images(analyzer, files, out, annotate_output=not args.no_annotate, quiet=args.quiet)
+    dt = time.perf_counter() - t_start
     if not args.quiet:
-        print(f"-> {out / 'results.jsonl'}")
+        print(f"-> {out / 'results.jsonl'} ({dt:.2f}s)")
     return code

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import random
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ from torchvision import transforms
 from floodwatch.config.paths import get_paths, resolve_asset
 from floodwatch.domain.tables import GROUPS
 
-SOURCES = ("flooddet", "sturm")
+SOURCES = ("flooddet", "sturm", "extra")
 _MEAN = [0.485, 0.456, 0.406]
 _STD = [0.229, 0.224, 0.225]
 
@@ -95,11 +96,16 @@ class SubmergenceDataset(Dataset):
         *,
         channels: str = "rgb",
         size: int = 224,
+        mask_dropout: float = 0.15,
+        geom_dim: int = 3,
     ):
         self.rows = rows
         self.weights = weights or {}
         self.channels = channels
         self.size = int(size)
+        self.train = bool(train)
+        self.mask_dropout = float(mask_dropout)
+        self.geom_dim = int(geom_dim)
         self.tf = train_tf(self.size) if train else eval_tf(self.size)
         self.paths = get_paths()
 
@@ -125,23 +131,33 @@ class SubmergenceDataset(Dataset):
             sq = square_pad(im.convert("RGB"), max(self.size, 256))
             x = self.tf(sq)
         if self.channels == "rgbm":
-            x = torch.cat([x, self._load_mask_channel(r)], dim=0)
+            if self.train and self.mask_dropout > 0.0 and random.random() < self.mask_dropout:
+                m_ch = torch.zeros((1, self.size, self.size), dtype=torch.float32)
+            else:
+                m_ch = self._load_mask_channel(r)
+            x = torch.cat([x, m_ch], dim=0)
         w = float(self.weights.get(r["source"], float(r.get("weight") or 1.0)))
-        geom = torch.tensor(
-            [
-                float(r.get("aspect_ratio") or 1.0),
-                float(r.get("rel_height") or 0.25),
-                float(r.get("water_contact") or 0.5),
-            ],
-            dtype=torch.float32,
-        )
+        geom_vals = [
+            float(r.get("aspect_ratio") or 1.0),
+            float(r.get("rel_height") or 0.25),
+            float(r.get("water_contact") or 0.5),
+        ]
+        if self.geom_dim >= 5:
+            geom_vals.extend(
+                [
+                    float(r.get("bottom_y_norm") or 0.75),
+                    float(r.get("box_water_ratio") or geom_vals[2]),
+                ]
+            )
+        geom = torch.tensor(geom_vals[: self.geom_dim], dtype=torch.float32)
+        src_name = r["source"] if r["source"] in SOURCES else "extra"
         return (
             x,
             GROUPS.index(r["group"]),
             float(r["f_lo"]),
             float(r["f_hi"]),
             w,
-            SOURCES.index(r["source"]),
+            SOURCES.index(src_name),
             i,
             geom,
         )

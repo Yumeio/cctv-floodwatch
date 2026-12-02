@@ -8,7 +8,9 @@ Tài liệu hướng dẫn huấn luyện bộ 3 model v2 trên Google Colab (`T
 |---|---|---|---|
 | **1. Water + Presence** | `SegFormer-B0` (`nvidia/mit-b0`, `384×384`) | `SegFormer-B2` (`nvidia/mit-b2`, `512×512`) | Multi-task: phân vùng nước + phân loại ngập chung 1 backbone, không cần mạng khi load nhờ lưu `segformer_config` trong `.pt`. |
 | **2. Object Detector** | `YOLO11n` (6 lớp, `512×512`) | `YOLO11m` (6 lớp, `640×640`) | 1 detector hợp nhất (`person, bicycle, motorcycle, car, bus, truck`), bỏ `aux_detector`. |
-| **3. Submergence Head** | `ConvNeXt-Atto` + Box Geometry (`224×224`) | `ConvNeXt-Tiny` + Box Geometry (`224×224`) | Giữ nguyên mép nước (`Resize`, không `CenterCrop`), cộng `[aspect_ratio, rel_height, water_contact]` + phạt under-call. |
+| **3. Submergence Head** | `ConvNeXt-Atto` + Box Geometry (`4` kênh `RGBM`, `224×224`) | `ConvNeXt-Tiny` + Box Geometry (`4` kênh `RGBM`, `224×224`) | Giữ nguyên mép nước (`Resize`), kèm mask nước crop + `[aspect_ratio, rel_height, water_contact]` + phạt under-call. |
+
+> **Lưu ý về Hybrid local:** Trong lúc chờ train lại bộ v2.1 trên Colab, có thể chạy ngay cấu hình kết hợp **Hybrid** (`--hybrid`, file `models/manifest_hybrid.json`): ghép `presence.pt` + `water.pt` + `det_a+coco` của v1 với `submergence` ConvNeXt-Atto của v2 (hỗ trợ TRT FP16).
 
 ## 2. Chạy nhanh trên Google Colab
 
@@ -51,5 +53,5 @@ Trên **Jetson Nano / Orin Nano**, dùng `trtexec` ngay trên thiết bị đíc
 ```bash
 trtexec --onnx=water_presence.onnx --saveEngine=water_presence_fp16.engine --fp16
 trtexec --onnx=detector.onnx --saveEngine=detector_fp16.engine --fp16
-trtexec --onnx=submergence.onnx --saveEngine=submergence_fp16.engine --fp16 --minShapes=crops:1x3x224x224,groups:1,geom:1x3 --optShapes=crops:4x3x224x224,groups:4,geom:4x3 --maxShapes=crops:12x3x224x224,groups:12,geom:12x3
+trtexec --onnx=submergence.onnx --saveEngine=submergence_fp16.engine --fp16 --minShapes=crops:1x4x224x224,groups:1,geom:1x3 --optShapes=crops:4x4x224x224,groups:4,geom:4x3 --maxShapes=crops:12x4x224x224,groups:12,geom:12x3
 ```

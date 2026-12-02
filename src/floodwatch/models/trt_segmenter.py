@@ -306,8 +306,41 @@ class TrtOnnxSegmenter:
         else:
             self._init_backend()
 
+    def _rebuilt_trt_paths(self) -> tuple[Path, Path] | None:
+        if self.cpu_only or self.onnx_path is None or not self.onnx_path.is_file():
+            return None
+        try:
+            import tensorrt as trt
+
+            from floodwatch.models.registry import sha256_file
+        except Exception:
+            return None
+        cache_dir = Path(tempfile.gettempdir()) / "floodwatch_trt_cache"
+        onnx_tag = sha256_file(self.onnx_path)[:12]
+        ver = str(getattr(trt, "__version__", "unknown")).replace(" ", "_")
+        rebuilt = cache_dir / f"{self.onnx_path.stem}_{onnx_tag}_trt{ver}_fp16.engine"
+        eng_tag = (
+            sha256_file(self.engine_path)[:12]
+            if (self.engine_path is not None and self.engine_path.is_file())
+            else "noeng"
+        )
+        marker = cache_dir / f"{self.onnx_path.stem}_{eng_tag}_{onnx_tag}_trt{ver}.incompat"
+        return rebuilt, marker
+
     def _init_backend(self) -> None:
         problems: list[str] = []
+        cache_paths = self._rebuilt_trt_paths()
+        if cache_paths is not None:
+            rebuilt, marker = cache_paths
+            if rebuilt.is_file() and marker.is_file():
+                try:
+                    self._backend = _TensorRTBackend(rebuilt, self.device)
+                    self.backend = self._backend.name
+                    self.backend_detail = {"engine": str(rebuilt), "rebuilt_from_onnx": str(self.onnx_path)}
+                    return
+                except Exception as exc:
+                    problems.append(f"cached TensorRT rebuild failed: {type(exc).__name__}: {exc}")
+
         if self.cpu_only:
             problems.append("CPU requested; skipping TensorRT engine")
         elif self.engine_path is not None and self.engine_path.is_file():
@@ -322,6 +355,22 @@ class TrtOnnxSegmenter:
                 problems.append(f"direct TensorRT failed: {type(exc).__name__}: {exc}")
         else:
             problems.append(f"TensorRT engine not found: {self.engine_path or '(not provided)'}")
+
+        if cache_paths is not None:
+            rebuilt, marker = cache_paths
+            try:
+                from floodwatch.runtime.trt_stages import build_trt_engine
+
+                rebuilt.parent.mkdir(parents=True, exist_ok=True)
+                if not rebuilt.is_file():
+                    build_trt_engine(self.onnx_path, rebuilt, fp16=True, device=self.device)
+                self._backend = _TensorRTBackend(rebuilt, self.device)
+                marker.write_text("ok", encoding="utf-8")
+                self.backend = self._backend.name
+                self.backend_detail = {"engine": str(rebuilt), "rebuilt_from_onnx": str(self.onnx_path)}
+                return
+            except Exception as exc:
+                problems.append(f"TensorRT cache rebuild failed: {type(exc).__name__}: {exc}")
 
         if self.onnx_path is not None and self.onnx_path.is_file():
             try:

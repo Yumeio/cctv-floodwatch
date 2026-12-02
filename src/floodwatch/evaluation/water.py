@@ -55,22 +55,18 @@ def summarize_iou(counts_by_source: dict[str, np.ndarray]) -> dict[str, Any]:
     return out
 
 
-def evaluate_yolo(model: Any, split: str, imgsz: int = 640, dataset: str = "water_seg") -> dict[str, Any]:
+def _evaluate_predictor(
+    predict_mask_fn: Any,
+    split: str,
+    dataset: str = "water_seg",
+) -> dict[str, Any]:
     paths = get_paths()
-    rows = load_rows(split, dataset)
+    rows = [r for r in load_rows(split, dataset) if r.get("mask")]
     agg: dict[str, np.ndarray] = collections.defaultdict(lambda: np.zeros(4, dtype=np.int64))
     for r in rows:
+        img_path = resolve_asset(r["image"], paths)
         gt = np.asarray(Image.open(resolve_asset(r["mask"], paths)).convert("L")) > 0
-        res = model.predict(str(resolve_asset(r["image"], paths)), imgsz=imgsz, verbose=False)[0]
-        sm = getattr(res, "semantic_mask", None)
-        if sm is None:
-            pred = np.zeros_like(gt)
-        else:
-            arr = sm.data.cpu().numpy() if hasattr(sm.data, "cpu") else np.asarray(sm.data)
-            arr = arr.argmax(0) if arr.ndim == 3 else arr
-            pred = arr == 1
-            if pred.shape != gt.shape:
-                pred = np.asarray(Image.fromarray(pred.astype(np.uint8) * 255).resize((gt.shape[1], gt.shape[0]), Image.Resampling.NEAREST)) > 0
+        pred = predict_mask_fn(img_path, gt.shape)
         counts = np.array(accumulate_iou(pred, gt), dtype=np.int64)
         agg[r["source"]] += counts
         agg["__all__"] += counts
@@ -86,20 +82,76 @@ def evaluate_yolo(model: Any, split: str, imgsz: int = 640, dataset: str = "wate
     }
 
 
+def evaluate_yolo(model: Any, split: str, imgsz: int = 640, dataset: str = "water_seg") -> dict[str, Any]:
+    def _predict(img_path: Path, gt_shape: tuple[int, int]) -> np.ndarray:
+        res = model.predict(str(img_path), imgsz=imgsz, verbose=False)[0]
+        sm = getattr(res, "semantic_mask", None)
+        if sm is None:
+            return np.zeros(gt_shape, dtype=bool)
+        arr = sm.data.cpu().numpy() if hasattr(sm.data, "cpu") else np.asarray(sm.data)
+        arr = arr.argmax(0) if arr.ndim == 3 else arr
+        pred = arr == 1
+        if pred.shape != gt_shape:
+            pred = (
+                np.asarray(
+                    Image.fromarray(pred.astype(np.uint8) * 255).resize(
+                        (gt_shape[1], gt_shape[0]), Image.Resampling.NEAREST
+                    )
+                )
+                > 0
+            )
+        return pred
+
+    return _evaluate_predictor(_predict, split, dataset)
+
+
+def evaluate_segformer(stage: Any, split: str, dataset: str = "water_seg") -> dict[str, Any]:
+    def _predict(img_path: Path, gt_shape: tuple[int, int]) -> np.ndarray:
+        with Image.open(img_path) as im:
+            pred = np.asarray(stage(im.convert("RGB"))["water_mask"]) > 0
+        if pred.shape != gt_shape:
+            pred = (
+                np.asarray(
+                    Image.fromarray(pred.astype(np.uint8) * 255).resize(
+                        (gt_shape[1], gt_shape[0]), Image.Resampling.NEAREST
+                    )
+                )
+                > 0
+            )
+        return pred
+
+    return _evaluate_predictor(_predict, split, dataset)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Evaluate water segmentation IoU.")
     ap.add_argument("--weights", default=None)
     ap.add_argument("--dataset", default="water_seg")
     ap.add_argument("--split", default="test", choices=["val", "test"])
     ap.add_argument("--imgsz", type=int, default=640)
+    ap.add_argument("--device", default=None)
     ap.add_argument("--out", default=None)
     args = ap.parse_args(argv)
 
     paths = get_paths()
-    weights = Path(args.weights) if args.weights else (paths.models / "water.pt")
-    from ultralytics import YOLO
+    if args.weights:
+        weights = Path(args.weights)
+    elif (paths.models / "water_presence.pt").is_file() and not (paths.models / "water.pt").is_file():
+        weights = paths.models / "water_presence.pt"
+    else:
+        weights = paths.models / "water.pt"
 
-    res = evaluate_yolo(YOLO(str(weights)), args.split, args.imgsz, args.dataset)
+    from floodwatch.models.water_seg import is_segformer_checkpoint
+
+    if is_segformer_checkpoint(weights):
+        from floodwatch.runtime.stages import MultiTaskWaterPresenceStage, resolve_device
+
+        stage = MultiTaskWaterPresenceStage(weights, resolve_device(args.device))
+        res = evaluate_segformer(stage, args.split, args.dataset)
+    else:
+        from ultralytics import YOLO
+
+        res = evaluate_yolo(YOLO(str(weights)), args.split, args.imgsz, args.dataset)
     if args.out:
         write_json(Path(args.out), res)
     print(json.dumps(res, indent=2))

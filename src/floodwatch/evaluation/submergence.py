@@ -118,13 +118,19 @@ def eval_rows(
     *,
     channels: str = "rgb",
     use_geom: bool = False,
+    geom_dim: int = 3,
 ) -> np.ndarray:
     import torch
     from torch.utils.data import DataLoader
 
     if not rows:
         return np.zeros((0, num_bins()))
-    dl = DataLoader(SubmergenceDataset(rows, train=False, channels=channels), batch_size=batch, shuffle=False, num_workers=workers)
+    dl = DataLoader(
+        SubmergenceDataset(rows, train=False, channels=channels, geom_dim=geom_dim),
+        batch_size=batch,
+        shuffle=False,
+        num_workers=workers,
+    )
     model.eval()
     probs_l, idx_l = [], []
     with torch.no_grad():
@@ -148,6 +154,7 @@ def load_head(ckpt: Path, device: Any) -> tuple[SubmergenceNet, dict[str, Any]]:
     net = SubmergenceNet(
         in_channels=int(cfg.get("in_channels", 3)),
         use_geom=bool(cfg.get("use_geom", False)),
+        geom_dim=int(cfg.get("geom_dim", 3)),
         backbone_name=str(cfg.get("backbone_name", "yolo_cls")),
         pretrained_backbone=False,
     ).to(device)
@@ -183,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         args.workers,
         channels=str(cfg.get("channels", "rgb")),
         use_geom=bool(cfg.get("use_geom", False)),
+        geom_dim=int(cfg.get("geom_dim", 3)),
     )
     med = fraction_quantiles(probs, (0.5,))[:, 0]
     pred_b = np.array([fband(f) for f in med])

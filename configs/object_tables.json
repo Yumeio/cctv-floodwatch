@@ -9,7 +9,7 @@
       "provenance": "proposed: adult stature, population mean/sd; synthetic people use their true stature"
     },
     "car": {
-      "classes": ["car"],
+      "classes": ["car", "van_pickup"],
       "height_prior_cm": {"mean": 150.0, "sd": 15.0},
       "provenance": "proposed: typical roof height of sedan/SUV/pickup"
     },
@@ -19,10 +19,17 @@
       "provenance": "proposed: city bus ~3.0 m, box truck 2.5-4 m"
     },
     "twowheel": {
-      "classes": ["bicycle", "motorcycle"],
+      "classes": ["bicycle", "motorcycle", "tricycle"],
       "height_prior_cm": {"mean": 105.0, "sd": 12.0},
-      "provenance": "proposed: bicycle/scooter/motorbike overall height (handlebar)"
+      "provenance": "proposed: bicycle/scooter/motorbike/tricycle overall height (handlebar)"
     }
+  },
+  "static_vertical_priors": {
+    "traffic_cone": {"height_cm": 70.0, "sd_cm": 8.0},
+    "bollard": {"height_cm": 85.0, "sd_cm": 12.0},
+    "fire_hydrant": {"height_cm": 75.0, "sd_cm": 10.0},
+    "trash_bin": {"height_cm": 90.0, "sd_cm": 12.0},
+    "sign_post": {"height_cm": 210.0, "sd_cm": 20.0}
   },
   "schemes": {
     "deepflood_person_published": {

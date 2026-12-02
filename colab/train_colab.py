@@ -30,7 +30,7 @@ PROFILES: dict[str, dict[str, object]] = {
         "det_batch": 32,
         "sub_backbone": "convnext_atto",
         "sub_batch": 64,
-        "channels": "rgb",
+        "channels": "rgbm",
     },
     "standard": {
         "water_arch": "segformer_b2",
@@ -41,7 +41,7 @@ PROFILES: dict[str, dict[str, object]] = {
         "det_batch": 16,
         "sub_backbone": "convnext_tiny",
         "sub_batch": 32,
-        "channels": "rgb",
+        "channels": "rgbm",
     },
 }
 
@@ -138,9 +138,13 @@ def package_models(runs_dir: Path, out_models: Path, *, profile: str = "edge") -
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="FloodWatch Colab v2 training orchestrator (Edge default).")
+    ap = argparse.ArgumentParser(description="FloodWatch Colab v2.1 staged training orchestrator (Edge default).")
     ap.add_argument("--profile", default="edge", choices=["edge", "standard"], help="edge (Jetson/camera) or standard")
-    ap.add_argument("--stage", default="all", choices=["all", "data", "water", "detector", "submergence", "package"])
+    ap.add_argument(
+        "--stage",
+        default="all",
+        choices=["all", "data", "gates", "water", "detector", "submergence", "package"],
+    )
     ap.add_argument("--data-dir", default="/content/floodwatch_data")
     ap.add_argument("--runs-dir", default="/content/drive/MyDrive/floodwatch/runs")
     ap.add_argument("--out-models", default="/content/drive/MyDrive/floodwatch/models_v2")
@@ -150,16 +154,25 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--detector-model", default=None, help="e.g. yolo11n.pt (edge), yolo11s.pt, yolo11m.pt")
     ap.add_argument("--det-imgsz", type=int, default=None)
     ap.add_argument("--det-batch", type=int, default=None)
+    ap.add_argument("--extended-13class", action="store_true", help="build/train 13-class v2.1 detector (8 dynamic + 5 static)")
+    ap.add_argument("--teacher-det", default=None, help="COCO teacher weights for detector pseudo-labeling (e.g. yolo11x.pt)")
+    ap.add_argument("--open-vocab-det", default=None, help="optional YOLO-World weights for non-COCO classes")
+    ap.add_argument("--extra-hard-neg-dir", default=None, help="optional dry rainy/night hard-negatives folder for water_seg")
+    ap.add_argument("--extra-yolo-dir", action="append", default=[], help="optional external YOLO dataset dir(s) for detector")
     ap.add_argument(
         "--sub-backbone",
         default=None,
-        choices=["convnext_atto", "convnext_femto", "convnext_tiny", "convnext_small", "mobilenetv3_large_100", "yolo_cls"],
+        help="e.g. convnext_atto, convnext_tiny, repvit_m0_9, mobilenetv4_conv_small.e2400_r224_in1k",
     )
     ap.add_argument("--sub-batch", type=int, default=None)
     ap.add_argument("--channels", default=None, choices=["rgb", "rgbm"])
+    ap.add_argument("--geom-dim", type=int, default=5, choices=[3, 5])
+    ap.add_argument("--sub-balance", default="group_band", choices=["none", "level", "group_band"])
+    ap.add_argument("--water-teacher", default=None, help="override Model 1 weights used to generate RGBM masks for submergence")
     ap.add_argument("--epochs-water", type=int, default=30)
     ap.add_argument("--epochs-det", type=int, default=50)
     ap.add_argument("--epochs-sub", type=int, default=15)
+    ap.add_argument("--static-onnx", action="store_true", help="export static batch=1 ONNX for water_presence")
     ap.add_argument("--no-onnx", action="store_true", help="skip ONNX exports")
     return ap
 
@@ -176,10 +189,30 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"[colab] profile={args.profile} config={cfg}", flush=True)
 
+    det_dataset = "detector_v21" if args.extended_13class else "detector"
+
     if args.stage in ("all", "data"):
-        _run([py, "-m", "floodwatch", "data", "build", "water"], env)
-        _run([py, "-m", "floodwatch", "data", "build", "detector"], env)
-        _run([py, "-m", "floodwatch", "data", "build", "submergence"], env)
+        w_build = [py, "-m", "floodwatch", "data", "build", "water"]
+        if args.extra_hard_neg_dir:
+            w_build.extend(["--extra-hard-neg-dir", args.extra_hard_neg_dir])
+        _run(w_build, env)
+
+        d_build = [py, "-m", "floodwatch", "data", "build", "detector", "--pseudo-label-coco"]
+        if args.extended_13class:
+            d_build.append("--extended-13class")
+        if args.teacher_det:
+            d_build.extend(["--teacher-model", args.teacher_det])
+        if args.open_vocab_det:
+            d_build.extend(["--open-vocab-model", args.open_vocab_det])
+        for ext_d in args.extra_yolo_dir:
+            d_build.extend(["--extra-yolo-dir", ext_d])
+        _run(d_build, env)
+
+        if args.stage == "data":
+            s_build = [py, "-m", "floodwatch", "data", "build", "submergence"]
+            if args.water_teacher:
+                s_build.extend(["--water-teacher", args.water_teacher])
+            _run(s_build, env)
 
     if args.stage in ("all", "water"):
         cmd = [
@@ -192,12 +225,14 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if export_onnx:
             cmd.append("--export-onnx")
+        if args.static_onnx:
+            cmd.append("--static-onnx")
         _run(cmd, env)
 
     if args.stage in ("all", "detector"):
         cmd = [
             py, "-m", "floodwatch", "train", "detector",
-            "--dataset", "detector",
+            "--dataset", det_dataset,
             "--model", str(cfg["detector_model"]),
             "--imgsz", str(cfg["det_imgsz"]),
             "--batch", str(cfg["det_batch"]),
@@ -209,13 +244,21 @@ def main(argv: list[str] | None = None) -> int:
         _run(cmd, env)
 
     if args.stage in ("all", "submergence"):
+        # Staged dependency: build submergence RGBM crops using trained Model 1 water teacher when available.
+        teacher_p = Path(args.water_teacher) if args.water_teacher else (Path(args.runs_dir) / "water_presence_v2" / "best.pt")
+        if args.stage == "all":
+            s_build = [py, "-m", "floodwatch", "data", "build", "submergence"]
+            if teacher_p.is_file():
+                s_build.extend(["--water-teacher", str(teacher_p)])
+            _run(s_build, env)
         cmd = [
             py, "-m", "floodwatch", "train", "submergence",
             "--backbone", str(cfg["sub_backbone"]),
             "--channels", str(cfg["channels"]),
             "--batch", str(cfg["sub_batch"]),
             "--use-geom",
-            "--balance", "level",
+            "--geom-dim", str(args.geom_dim),
+            "--balance", str(args.sub_balance),
             "--undercall-weight", "0.35",
             "--run", "submergence_v2",
             "--epochs", str(args.epochs_sub),
@@ -223,6 +266,9 @@ def main(argv: list[str] | None = None) -> int:
         if export_onnx:
             cmd.append("--export-onnx")
         _run(cmd, env)
+
+    if args.stage == "gates":
+        _run([py, "-m", "floodwatch", "data", "gates", "--detector-name", det_dataset], env)
 
     if args.stage in ("all", "package"):
         package_models(Path(args.runs_dir), Path(args.out_models), profile=args.profile)

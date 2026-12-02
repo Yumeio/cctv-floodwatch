@@ -102,8 +102,80 @@ def _wrap_lines(lines: list[str], font_scale: float, max_width_px: int) -> list[
     return wrapped
 
 
-def _draw_evidence(canvas: np.ndarray, evidence: list[dict[str, Any]], font_scale: float) -> None:
+def _rect_overlap_area(a: tuple[int, int, int, int], b: tuple[int, int, int, int] | None) -> int:
+    if b is None:
+        return 0
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    return ix * iy
+
+
+def _place_label_rect(
+    anchor_box: tuple[int, int, int, int],
+    tw: int,
+    th: int,
+    base: int,
+    width: int,
+    height: int,
+    occupied: list[tuple[int, int, int, int]],
+    *,
+    banner_rect: tuple[int, int, int, int] | None = None,
+) -> tuple[int, int, int, int]:
+    """Place a label pill near ``anchor_box`` while avoiding the banner and prior pills."""
+    pw = min(max(tw + 6, 8), max(width, 8))
+    ph = min(max(th + base + 4, 8), max(height, 8))
+    x1, y1, x2, y2 = anchor_box
+    pref_x = min(max(x1, 0), max(width - pw, 0))
+    pref_y = min(max(y1 - ph, 0), max(height - ph, 0))
+
+    raw_cands: list[tuple[int, int]] = [
+        (x1, y1 - ph),
+        (x1 + 2, y1 + 2),
+        (x1, y2 + 2),
+        (x2 - pw, y1 - ph),
+        (x2 - pw - 2, y1 + 2),
+        (x2 - pw, y2 + 2),
+    ]
+    step = ph + 2
+    for k in range(1, 5):
+        raw_cands.append((x1, y1 - ph - k * step))
+        raw_cands.append((x1, y1 + 2 + k * step))
+        raw_cands.append((x1, y2 + 2 + k * step))
+    for k in range(1, 3):
+        raw_cands.append((x1 + k * (pw // 2 + 4), y1 - ph))
+        raw_cands.append((x1 - k * (pw // 2 + 4), y1 - ph))
+
+    best_rect = (pref_x, pref_y, pref_x + pw, pref_y + ph)
+    best_cost: tuple[float, int] | None = None
+    seen: set[tuple[int, int]] = set()
+    for rx, ry in raw_cands:
+        cx = min(max(rx, 0), max(width - pw, 0))
+        cy = min(max(ry, 0), max(height - ph, 0))
+        if (cx, cy) in seen:
+            continue
+        seen.add((cx, cy))
+        rect = (cx, cy, cx + pw, cy + ph)
+        banner_pen = 10.0 * _rect_overlap_area(rect, banner_rect)
+        other_pen = float(sum(_rect_overlap_area(rect, o) for o in occupied))
+        cost = (banner_pen + other_pen, abs(cx - pref_x) + abs(cy - pref_y))
+        if best_cost is None or cost < best_cost:
+            best_cost = cost
+            best_rect = rect
+            if cost[0] == 0.0:
+                break
+    occupied.append(best_rect)
+    return best_rect
+
+
+def _draw_evidence(
+    canvas: np.ndarray,
+    evidence: list[dict[str, Any]],
+    font_scale: float,
+    occupied: list[tuple[int, int, int, int]] | None = None,
+    banner_rect: tuple[int, int, int, int] | None = None,
+) -> None:
     height, width = canvas.shape[:2]
+    used = occupied if occupied is not None else []
     for ev in evidence:
         x1, y1, x2, y2 = [int(round(v)) for v in ev["box"]]
         color = GROUP_COLORS.get(ev["group"], DEFAULT_COLOR)
@@ -111,10 +183,18 @@ def _draw_evidence(canvas: np.ndarray, evidence: list[dict[str, Any]], font_scal
         p10, p50, p90 = ev["interval_cm"]
         label = f"{ev['cls']} {p50:.0f}cm [{p10:.0f}-{p90:.0f}]"
         (tw, th), base = cv2.getTextSize(label, FONT, font_scale, 1)
-        lx = min(max(x1, 0), max(width - tw - 6, 0))
-        top = max(0, y1 - th - base - 4)
-        cv2.rectangle(canvas, (lx, top), (min(width - 1, lx + tw + 6), top + th + base + 4), color, -1)
-        cv2.putText(canvas, label, (lx + 3, top + th + 1), FONT, font_scale, (255, 255, 255), 1, cv2.LINE_AA)
+        lx, top, rx, bot = _place_label_rect(
+            (x1, y1, x2, y2),
+            tw,
+            th,
+            base,
+            width,
+            height,
+            used,
+            banner_rect=banner_rect,
+        )
+        cv2.rectangle(canvas, (lx, top), (rx, bot), color, -1)
+        cv2.putText(canvas, label, (lx + 3, min(bot - 2, top + th + 1)), FONT, font_scale, (255, 255, 255), 1, cv2.LINE_AA)
 
 
 def point_label(point: dict[str, Any]) -> str:
@@ -141,10 +221,17 @@ def _draw_reference_points(canvas: np.ndarray, reference: dict[str, Any] | None,
         cv2.putText(canvas, label, (tx, y + th // 2), FONT, font_scale, (255, 255, 255), 1, cv2.LINE_AA)
 
 
-def _draw_segments(canvas: np.ndarray, reference: dict[str, Any] | None, font_scale: float) -> None:
+def _draw_segments(
+    canvas: np.ndarray,
+    reference: dict[str, Any] | None,
+    font_scale: float,
+    occupied: list[tuple[int, int, int, int]] | None = None,
+    banner_rect: tuple[int, int, int, int] | None = None,
+) -> None:
     if not reference or not reference.get("segments"):
         return
     height, width = canvas.shape[:2]
+    used = occupied if occupied is not None else []
     for seg in reference["segments"]:
         base, top = seg.get("base_xy"), seg.get("top_xy")
         if not (base and top):
@@ -169,37 +256,53 @@ def _draw_segments(canvas: np.ndarray, reference: dict[str, Any] | None, font_sc
             prefix = ">=" if bound == "above" else ("<=" if bound == "below" else "")
             label = f"{seg.get('name') or 'segment'} {prefix}{float(depth):.0f}cm"
         (tw, th), base_line = cv2.getTextSize(label, FONT, font_scale, 1)
-        lx = min(max(tx, 0), max(width - tw - 6, 0))
-        ly = max(th + base_line + 4, ty - 6)
-        cv2.rectangle(canvas, (lx, ly - th - base_line - 3), (min(width - 1, lx + tw + 6), ly + base_line), SEGMENT_COLOR, -1)
-        cv2.putText(canvas, label, (lx + 3, ly), FONT, font_scale, (255, 255, 255), 1, cv2.LINE_AA)
+        lx, ly0, rx, ly1 = _place_label_rect(
+            (min(bx, tx), min(by, ty), max(bx, tx), max(by, ty)),
+            tw,
+            th,
+            base_line,
+            width,
+            height,
+            used,
+            banner_rect=banner_rect,
+        )
+        cv2.rectangle(canvas, (lx, ly0), (rx, ly1), SEGMENT_COLOR, -1)
+        cv2.putText(canvas, label, (lx + 3, min(ly1 - 2, ly0 + th + 1)), FONT, font_scale, (255, 255, 255), 1, cv2.LINE_AA)
 
 
-def _draw_banner(canvas: np.ndarray, lines: list[str], font_scale: float) -> None:
-    width = canvas.shape[1]
+def _banner_layout(width: int, lines: list[str], font_scale: float) -> tuple[tuple[int, int, int, int], list[str], int]:
     wrapped = _wrap_lines(lines, font_scale, max(width - 28, 80))
     sizes = [cv2.getTextSize(t, FONT, font_scale, 1)[0] for t in wrapped]
     box_w = min(max(s[0] for s in sizes) + 20, max(width - 12, 60))
     lh = max(s[1] for s in sizes) + 8
+    rect = (6, 6, 6 + box_w, 6 + lh * len(wrapped) + 8)
+    return rect, wrapped, lh
+
+
+def _draw_banner(canvas: np.ndarray, lines: list[str], font_scale: float) -> None:
+    rect, wrapped, lh = _banner_layout(canvas.shape[1], lines, font_scale)
     overlay = canvas.copy()
-    cv2.rectangle(overlay, (6, 6), (6 + box_w, 6 + lh * len(wrapped) + 8), (0, 0, 0), -1)
+    cv2.rectangle(overlay, (rect[0], rect[1]), (rect[2], rect[3]), (0, 0, 0), -1)
     cv2.addWeighted(overlay, 0.62, canvas, 0.38, 0, canvas)
     for i, t in enumerate(wrapped):
         cv2.putText(canvas, t, (12, 6 + lh * (i + 1)), FONT, font_scale, (255, 255, 255), 1, cv2.LINE_AA)
 
 
 def annotate(image: Image.Image, record: dict[str, Any], water_mask: np.ndarray | None = None) -> np.ndarray:
-    """Render Schema 3.0 record onto a BGR uint8 frame with responsive font scaling."""
+    """Render Schema 3.0 record onto a BGR uint8 frame with responsive font scaling & label collision avoidance."""
     canvas = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
     width = canvas.shape[1]
-    banner_scale = float(np.clip(width / 960.0, 0.36, 0.62))
-    label_scale = float(np.clip(width / 1100.0, 0.34, 0.52))
+    banner_scale = float(np.clip(width / 960.0, 0.30, 0.62))
+    label_scale = float(np.clip(width / 1100.0, 0.30, 0.52))
+    lines = banner_lines(record)
+    banner_rect, _, _ = _banner_layout(width, lines, banner_scale)
+    occupied: list[tuple[int, int, int, int]] = [banner_rect]
     _draw_water_mask(canvas, _resize_mask(water_mask, image.width, image.height))
-    _draw_evidence(canvas, record.get("evidence") or [], label_scale)
+    _draw_evidence(canvas, record.get("evidence") or [], label_scale, occupied=occupied, banner_rect=banner_rect)
     ref = (record.get("depth") or {}).get("reference")
-    _draw_segments(canvas, ref, label_scale)
+    _draw_segments(canvas, ref, label_scale, occupied=occupied, banner_rect=banner_rect)
     _draw_reference_points(canvas, ref, label_scale)
-    _draw_banner(canvas, banner_lines(record), banner_scale)
+    _draw_banner(canvas, lines, banner_scale)
     return canvas
 
 

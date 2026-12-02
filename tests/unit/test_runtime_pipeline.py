@@ -100,6 +100,53 @@ def test_regression_vd19_and_vd04_containment_and_dedupe():
     assert "car" not in classes
     assert classes.count("person") == 1
 
+    # Cross-class nearly-equal duplicate (car & truck overlapping heavily) keeps truck cleanly.
+    dup_mixed = [
+        {"cls": "car", "conf": 0.86, "box": [100, 100, 420, 340], "source": "detector"},
+        {"cls": "truck", "conf": 0.78, "box": [95, 95, 430, 345], "source": "aux_detector"},
+    ]
+    cleaned = merge_detections(dup_mixed, [], iou=0.5)
+    assert [d["cls"] for d in cleaned] == ["truck"]
+
+
+def test_overlay_avoids_banner_and_pill_overlap():
+    from floodwatch.runtime.overlay import _banner_layout, _place_label_rect, annotate, banner_lines
+
+    img = _textured_image(300, 220)
+    rec = {
+        "schema": "3.0",
+        "source": {"type": "image", "name": "tiny.jpg", "frame": None, "t_sec": None},
+        "quality": {"flags": ["evidence_dropped:1"], "hard_reject": False, "null_reason": None},
+        "flood": {"is_flooded": True, "score": 0.99, "presence_score": 0.99, "water_fraction": 0.4, "rule": "presence"},
+        "level": {"id": 2, "name": "b2", "label_vi": "Vừa", "range_cm": [10.0, 42.5], "p": None},
+        "depth": {
+            "estimate_cm": 20.0,
+            "interval_cm": [10.0, 30.0],
+            "interval_nominal_coverage": 0.8,
+            "kind": "estimate",
+            "method": "object_fusion",
+            "n_evidence": 2,
+            "calibrated": False,
+            "calibration": None,
+        },
+        "evidence": [
+            {"group": "person", "cls": "person", "box": [15, 25, 95, 195], "conf": 0.9, "interval_cm": [10.0, 20.0, 30.0], "weight": 0.5, "table_provenance": "hypothesis", "source": "detector"},
+            {"group": "twowheel", "cls": "bicycle", "box": [20, 75, 110, 195], "conf": 0.88, "interval_cm": [12.0, 21.0, 29.0], "weight": 0.5, "table_provenance": "hypothesis", "source": "detector"},
+        ],
+        "abstain": None,
+    }
+    vis = annotate(img, rec)
+    assert vis.shape == (220, 300, 3)
+
+    # Verify placed pills do not overlap the banner rectangle or each other when free slots exist.
+    banner_rect, _, _ = _banner_layout(300, banner_lines(rec), 0.3125)
+    occ = [banner_rect]
+    r1 = _place_label_rect((15, 25, 95, 195), 70, 12, 4, 300, 220, occ, banner_rect=banner_rect)
+    r2 = _place_label_rect((20, 75, 110, 195), 70, 12, 4, 300, 220, occ, banner_rect=banner_rect)
+    ix_b1 = max(0, min(r1[2], banner_rect[2]) - max(r1[0], banner_rect[0])) * max(0, min(r1[3], banner_rect[3]) - max(r1[1], banner_rect[1]))
+    ix_12 = max(0, min(r1[2], r2[2]) - max(r1[0], r2[0])) * max(0, min(r1[3], r2[3]) - max(r1[1], r2[1]))
+    assert ix_b1 == 0 and ix_12 == 0
+
 
 def _textured_image(w: int, h: int) -> Image.Image:
     rng = np.random.default_rng(123)

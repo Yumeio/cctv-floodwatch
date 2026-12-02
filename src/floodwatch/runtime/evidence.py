@@ -25,9 +25,10 @@ DEFAULT_QUANTILE_LEVELS: tuple[float, ...] = tuple(round(0.05 * i, 2) for i in r
 DEFAULT_MAX_REL_WIDTH_80 = 0.62
 DEFAULT_TRUNCATION_MARGIN_PX = 2.0
 DEFAULT_WATER_CONTACT_MIN = 0.05
-DEFAULT_MIN_MASK_FRAC_FOR_CONTACT = 0.02
-VEHICLE_CLASSES = {"car", "bus", "truck"}
-TWOWHEEL_CLASSES = {"bicycle", "motorcycle"}
+DEFAULT_MIN_MASK_FRAC_FOR_CONTACT = 0.06
+VEHICLE_CLASSES = {"car", "van_pickup", "bus", "truck"}
+LARGE_VEHICLE_CLASSES = {"bus", "truck"}
+TWOWHEEL_CLASSES = {"bicycle", "motorcycle", "tricycle"}
 
 
 def interval_80(
@@ -82,7 +83,7 @@ def is_truncated(
 
 
 def box_water_contact(box: Sequence[float], water_mask: np.ndarray | None) -> float | None:
-    """Mean water mask fraction around the lower contact strip of ``box``."""
+    """Mean water mask fraction around the lower ground-contact strip of ``box``."""
     if water_mask is None:
         return None
     mask = np.asarray(water_mask)
@@ -93,10 +94,10 @@ def box_water_contact(box: Sequence[float], water_mask: np.ndarray | None) -> fl
     mh, mw = mask.shape
     x0, y0, x1, y1 = (float(v) for v in box)
     bw, bh = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
-    sy0 = max(0, min(mh - 1, int(round(y1 - 0.10 * bh))))
-    sy1 = max(sy0 + 1, min(mh, int(round(y1 + 0.15 * bh))))
-    sx0 = max(0, min(mw - 1, int(round(x0 + 0.05 * bw))))
-    sx1 = max(sx0 + 1, min(mw, int(round(x1 - 0.05 * bw))))
+    sy0 = max(0, min(mh - 1, int(round(y1 - 0.08 * bh))))
+    sy1 = max(sy0 + 1, min(mh, int(round(y1 + max(4.0, 0.04 * bh)))))
+    sx0 = max(0, min(mw - 1, int(round(x0 + 0.08 * bw))))
+    sx1 = max(sx0 + 1, min(mw, int(round(x1 - 0.08 * bw))))
     patch = mask[sy0:sy1, sx0:sx1]
     if patch.size == 0:
         return None
@@ -121,12 +122,14 @@ def dedupe_detections(detections: Sequence[dict[str, Any]], iou_thr: float = 0.5
 def suppress_contained_vehicles(
     detections: Sequence[dict[str, Any]],
     containment_ratio: float = 0.70,
+    cross_class_iou: float = 0.60,
 ) -> list[dict[str, Any]]:
-    """Drop smaller, lower-confidence vehicle detections contained inside a larger vehicle box."""
+    """Drop partial sub-part vehicle boxes (e.g. cab inside truck) and cross-class vehicle duplicates."""
     dets = [dict(d) for d in detections]
     keep: list[bool] = [True] * len(dets)
     for i, small in enumerate(dets):
-        if small.get("cls") not in VEHICLE_CLASSES:
+        cls_s = small.get("cls")
+        if cls_s not in VEHICLE_CLASSES:
             continue
         area_s = box_area(small["box"])
         if area_s <= 0.0:
@@ -134,13 +137,25 @@ def suppress_contained_vehicles(
             continue
         conf_s = float(small.get("conf", 0.0))
         for j, large in enumerate(dets):
-            if i == j or large.get("cls") not in VEHICLE_CLASSES:
+            cls_l = large.get("cls")
+            if i == j or cls_l not in VEHICLE_CLASSES:
                 continue
             area_l = box_area(large["box"])
             conf_l = float(large.get("conf", 0.0))
-            if area_l <= area_s or conf_l < conf_s:
+            if area_l <= 0.0:
                 continue
-            if area_s >= 0.75 * area_l:
+            # Cross-class duplicate box on the same physical vehicle: prefer large (truck/bus) when confident.
+            if cls_s != cls_l and iou_xyxy(small["box"], large["box"]) >= cross_class_iou:
+                if cls_l in LARGE_VEHICLE_CLASSES and cls_s == "car" and conf_l >= 0.45 and (conf_s - conf_l) <= 0.35:
+                    keep[i] = False
+                    break
+                if (cls_s not in LARGE_VEHICLE_CLASSES or cls_l in LARGE_VEHICLE_CLASSES) and conf_l > conf_s:
+                    keep[i] = False
+                    break
+            if area_l <= 1.15 * area_s or area_s >= 0.78 * area_l:
+                continue
+            allow_cab_override = cls_s == "car" and cls_l in LARGE_VEHICLE_CLASSES and conf_l >= conf_s - 0.15
+            if conf_l < conf_s and not allow_cab_override:
                 continue
             inter = intersection_area(small["box"], large["box"])
             if inter / area_s >= containment_ratio:

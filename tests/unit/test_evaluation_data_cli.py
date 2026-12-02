@@ -108,3 +108,25 @@ def test_colab_edge_and_standard_profiles(tmp_path):
     assert manifest["models"]["water_presence"]["onnx"] == "water_presence.onnx"
     assert manifest["models"]["submergence"]["onnx"] == "submergence.onnx"
     assert (out_m / "detector.pt").is_file()
+
+
+def test_submergence_builder_rasterizes_flood_mask_and_contact(tmp_path):
+    from PIL import Image
+
+    from floodwatch.data.builders.submergence import make_crop, rasterize_flood_mask
+
+    src = tmp_path / "scene.jpg"
+    Image.new("RGB", (200, 150), (100, 110, 120)).save(src)
+    # Flood covers bottom half y >= 80
+    fmask = rasterize_flood_mask(
+        [{"segmentation": [[0.0, 80.0, 200.0, 80.0, 200.0, 150.0, 0.0, 150.0]], "bbox": [0, 80, 200, 70]}],
+        200,
+        150,
+    )
+    assert fmask is not None
+    crop_dst = tmp_path / "crop.jpg"
+    mask_dst = tmp_path / "mask.png"
+    meta = make_crop(src, [60, 40, 40, 80], 200, 150, crop_dst, flood_mask=fmask, mask_dst=mask_dst, level=3)
+    assert meta is not None and meta["mask_saved"] is True
+    assert meta["water_contact"] > 0.5
+    assert crop_dst.is_file() and mask_dst.is_file()
