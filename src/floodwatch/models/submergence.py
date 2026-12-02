@@ -17,6 +17,7 @@ from torch import nn
 
 from floodwatch.config.models import pretrained_cls_weights
 from floodwatch.domain.tables import GROUPS, f_bin_edges, num_bins
+from floodwatch.models.export import export_single_file_onnx
 
 
 def yolo_cls_backbone(in_channels: int = 3):
@@ -243,8 +244,6 @@ def export_submergence_onnx(
     opset: int = 17,
 ) -> Path:
     """Export ``SubmergenceNet`` (RGB/RGBM + optional geometry) to ONNX for TensorRT deployment."""
-    target = Path(out_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     m = model.eval().cpu()
     x = torch.zeros((1, m.in_channels, int(size), int(size)), dtype=torch.float32)
     g = torch.zeros((1,), dtype=torch.long)
@@ -257,13 +256,12 @@ def export_submergence_onnx(
         inputs = (x, g)
         input_names = ["crops", "groups"]
         dyn = {"crops": {0: "batch"}, "groups": {0: "batch"}, "logits": {0: "batch"}}
-    torch.onnx.export(
+    return export_single_file_onnx(
         m,
         inputs,
-        str(target),
+        out_path,
         input_names=input_names,
         output_names=["logits"],
         dynamic_axes=dyn,
-        opset_version=opset,
+        opset=opset,
     )
-    return target

@@ -212,3 +212,22 @@ def test_analyzer_branches_scene_vertical_and_abstain():
     validate(res_seg.record)
     assert res_seg.record["depth"]["method"] == "static_segment"
     assert res_seg.record["depth"]["estimate_cm"] > 40.0
+
+    # Detected static roadside object (e.g. bollard) yields depth from water_mask without SubmergenceNet
+    from floodwatch.domain.tables import ObjectTables
+
+    base_tbl = ObjectTables.from_json()
+    ext_raw = dict(base_tbl.raw)
+    ext_raw["static_classes"] = {"bollard": {"mean": 80.0, "sd": 8.0}}
+    ext_tbl = ObjectTables(raw=ext_raw, edges=base_tbl.edges)
+    det_static = FloodAnalyzer(
+        scene=lambda _im: {"presence": 0.95, "water_fraction": float(mask.mean()), "water_mask": mask},
+        detector=lambda _im: [{"cls": "bollard", "conf": 0.9, "box": [120, 100, 150, 220], "source": "detector"}],
+        head=_make_head(lambda _i, _g: 0.2),
+        tables=ext_tbl,
+    )
+    res_bol = det_static.analyze(img, name="bollard.jpg")
+    validate(res_bol.record)
+    assert res_bol.record["abstain"] is None and res_bol.record["depth"] is not None
+    assert res_bol.record["depth"]["method"] == "static_segment"
+    assert 30.0 <= res_bol.record["depth"]["estimate_cm"] <= 55.0

@@ -21,6 +21,7 @@ from floodwatch.models.submergence import (
 )
 from floodwatch.models.trt_segmenter import TrtOnnxSegmenter, probability_map
 from floodwatch.models.water_seg import WaterPresenceNet, water_presence_loss
+from floodwatch.runtime.stages import resolve_scene_backend
 
 
 class _StubSubBackbone(nn.Module):
@@ -350,3 +351,27 @@ def test_v2_supports_odu_scene_segmenter_and_trt_cache_rebuild(tmp_path, monkeyp
     # Second init should load rebuilt cache immediately without triggering rebuild or trying old incompatible engine.
     seg2 = ts_mod.TrtOnnxSegmenter(eng, onnx_path=onx, device=0)
     assert seg2.backend == "tensorrt" and len(built) == 1
+
+
+def test_resolve_scene_backend_v1_and_v2(tmp_path):
+    v1_dir = tmp_path / "v1"
+    v2_dir = tmp_path / "v2"
+    write_json(
+        v1_dir / "manifest.json",
+        {
+            "models": {
+                "presence": {"file": "presence.pt", "kind": "yolo_cls"},
+                "water": {"file": "water.pt", "kind": "yolo_sem"},
+            }
+        },
+    )
+    write_json(
+        v2_dir / "manifest.json",
+        {"models": {"water_presence": {"file": "water_presence.pt", "kind": "segformer_multitask"}}},
+    )
+    reg_v1 = ModelRegistry(root=v1_dir)
+    reg_v2 = ModelRegistry(root=v2_dir)
+    assert resolve_scene_backend(reg_v1) == "yolo"
+    assert resolve_scene_backend(reg_v2) == "segformer_multitask"
+    assert resolve_scene_backend(reg_v2, {"backend": "trt_onnx"}) == "trt_onnx"
+    assert resolve_scene_backend(reg_v2, {"name": "cam", "prefer_scene": False}) == "segformer_multitask"

@@ -29,6 +29,16 @@ def test_depth_scale_and_object_tables():
     lo, hi = tables.level_interval("flooddet_fraction_hypothesis", 4)
     assert lo < hi
 
+    raw = copy.deepcopy(tables.raw)
+    raw["class_priors"] = {"sedan": {"mean": 144.0, "sd": 10.0}}
+    raw["static_classes"] = {"bollard": {"mean": 82.0, "sd": 8.0}}
+    ext = ObjectTables(raw=raw, edges=tables.edges)
+    assert ext.class_height_prior("sedan") == (144.0, 10.0)
+    assert ext.class_height_prior("car") == ext.height_prior("car")
+    assert ext.is_static_class("bollard") is True
+    assert ext.is_static_class("car") is False
+    assert ext.class_height_prior("bollard") == (82.0, 8.0)
+
 
 def _valid_flooded_record() -> dict:
     rec = empty_record("image", "x.jpg")

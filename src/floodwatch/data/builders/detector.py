@@ -1,13 +1,12 @@
 """FloodDET + multi-source YOLO object-detector dataset builder (v2 6-class & v2.1 13-class).
 
-Upgrades over v1/v2.0:
-- Supports both 6-class ``v2`` and 13-class ``v2.1`` taxonomy (8 dynamic reference classes + 5 static
-  vertical-reference street classes: ``traffic_cone, bollard, fire_hydrant, trash_bin, sign_post``).
-- Conflict-aware pseudo-labeling: never drops a pseudo box on top of an existing FloodDET ground-truth
-  box (IoU guard), supports stronger COCO teacher (e.g. ``yolo11x.pt``) + optional Open-Vocab teacher
-  (``YOLO-World``) for non-COCO classes.
-- Supports merging external curated YOLO datasets (e.g. VisDrone, BDD100K, VN Traffic, CVAT-audited sets)
-  with automatic class-name remapping and optional synthetic waterline-occlusion augmentation.
+Combines:
+- 6-class ``v2`` and 13-class ``v2.1`` taxonomy (8 dynamic + 5 static vertical-ref street classes).
+- Strict SHA-256 cross-split deduplication (``test > val > train`` priority, Gate D1).
+- Fast batched, conflict-aware COCO pseudo-labeling (``add_coco_pseudo_labels``) plus optional
+  open-vocabulary YOLO-World teacher for non-COCO classes.
+- External YOLO dataset merging (VisDrone / BDD100K / VN Traffic) with class-name remapping and
+  synthetic bottom-waterline occlusion augmentation.
 """
 
 from __future__ import annotations
@@ -34,7 +33,6 @@ V21_DYNAMIC_NAMES = ["person", "bicycle", "motorcycle", "car", "van_pickup", "bu
 V21_STATIC_NAMES = ["traffic_cone", "bollard", "fire_hydrant", "trash_bin", "sign_post"]
 V21_NAMES = V21_DYNAMIC_NAMES + V21_STATIC_NAMES
 
-# Canonical alias map for remapping external datasets (COCO, VisDrone, BDD100K, OpenImages, Roboflow).
 EXTERNAL_CLASS_ALIASES: dict[str, str] = {
     "pedestrian": "person",
     "people": "person",
@@ -64,7 +62,6 @@ EXTERNAL_CLASS_ALIASES: dict[str, str] = {
     "road_sign": "sign_post",
 }
 
-# Text prompts for open-vocabulary teacher (YOLO-World) mapped to canonical class names.
 OPEN_VOCAB_PROMPTS: dict[str, str] = {
     "van_pickup": "van or pickup truck",
     "tricycle": "tricycle or tuk-tuk or cargo trike",
@@ -84,11 +81,6 @@ def _yolo_line(cid: int, bbox: list[float], width: int, height: int) -> str | No
     return f"{cid} {cx:.6f} {cy:.6f} {bw / width:.6f} {bh / height:.6f}"
 
 
-def _xywh_to_xyxy(bbox: list[float], width: int, height: int) -> list[float]:
-    x, y, bw, bh = clip_bbox(bbox, width, height)
-    return [x, y, x + bw, y + bh]
-
-
 def _canonical_class(raw_name: str, name_to_id: dict[str, int]) -> str | None:
     key = raw_name.strip().lower()
     if key in name_to_id:
@@ -99,40 +91,74 @@ def _canonical_class(raw_name: str, name_to_id: dict[str, int]) -> str | None:
     return None
 
 
-def _pseudo_label_extra(
+def _resolve_coco_model(coco_weights: str | Path | None = None) -> Any:
+    from ultralytics import YOLO
+
+    if coco_weights is not None:
+        return YOLO(str(coco_weights))
+    legacy = pretrained_detector_weights()
+    return YOLO(str(legacy) if legacy.is_file() else "yolo11m.pt")
+
+
+def _resolve_open_vocab_model(ov_arg: str | None, prompts: list[str]) -> Any:
+    if not ov_arg or not prompts:
+        return None
+    from ultralytics import YOLOWorld
+
+    model = YOLOWorld(ov_arg)
+    model.set_classes(prompts)
+    return model
+
+
+def _yolo_lines_to_xyxy(lines: list[str], width: int, height: int) -> list[list[float]]:
+    boxes: list[list[float]] = []
+    for ln in lines:
+        parts = ln.split()
+        if len(parts) < 5:
+            continue
+        cx, cy, bw, bh = (float(v) for v in parts[1:5])
+        x1, y1 = (cx - 0.5 * bw) * width, (cy - 0.5 * bh) * height
+        x2, y2 = (cx + 0.5 * bw) * width, (cy + 0.5 * bh) * height
+        boxes.append([x1, y1, x2, y2])
+    return boxes
+
+
+def _pseudo_label_batch(
     teacher_model: Any,
-    img_path: Path,
-    width: int,
-    height: int,
+    items: list[tuple[Path, int, int, list[list[float]]]],
     class_map: dict[str, int],
     *,
-    existing_xyxy: list[list[float]] | None = None,
     conf: float = 0.45,
-    conflict_iou: float = 0.55,
+    iou_skip: float = 0.55,
     prompt_to_canonical: dict[str, str] | None = None,
-) -> tuple[list[str], list[list[float]]]:
-    """Run teacher model to pseudo-label missing classes without overwriting existing GT boxes."""
-    if teacher_model is None or not class_map:
-        return [], []
-    res = teacher_model.predict(str(img_path), imgsz=640, verbose=False, conf=conf)[0]
-    lines: list[str] = []
-    added_boxes: list[list[float]] = []
-    occupied = list(existing_xyxy or [])
-    for cls_id, box in zip(res.boxes.cls.cpu().numpy(), res.boxes.xyxy.cpu().numpy()):
-        raw_name = str(res.names[int(cls_id)])
-        canon = (prompt_to_canonical or {}).get(raw_name) or _canonical_class(raw_name, class_map)
-        if canon is None or canon not in class_map:
-            continue
-        x1, y1, x2, y2 = (float(v) for v in box)
-        cand_xyxy = [x1, y1, x2, y2]
-        if any(iou_xyxy(cand_xyxy, occ) >= conflict_iou for occ in occupied):
-            continue
-        line = _yolo_line(class_map[canon], [x1, y1, x2 - x1, y2 - y1], width, height)
-        if line is not None:
-            lines.append(line)
-            occupied.append(cand_xyxy)
-            added_boxes.append(cand_xyxy)
-    return lines, added_boxes
+) -> list[list[str]]:
+    if teacher_model is None or not items or not class_map:
+        return [[] for _ in items]
+    preds = teacher_model.predict(
+        [str(p) for p, _, _, _ in items],
+        imgsz=640,
+        batch=min(32, len(items)),
+        verbose=False,
+        conf=conf,
+    )
+    out: list[list[str]] = []
+    for (_, width, height, existing_boxes), res in zip(items, preds):
+        lines: list[str] = []
+        for cls_id, box in zip(res.boxes.cls.cpu().numpy(), res.boxes.xyxy.cpu().numpy()):
+            raw_name = str(res.names[int(cls_id)])
+            canon = (prompt_to_canonical or {}).get(raw_name) or _canonical_class(raw_name, class_map)
+            if canon is None or canon not in class_map:
+                continue
+            xyxy = [float(v) for v in box]
+            if any(iou_xyxy(xyxy, eb) >= iou_skip for eb in existing_boxes):
+                continue
+            x1, y1, x2, y2 = xyxy
+            line = _yolo_line(class_map[canon], [x1, y1, x2 - x1, y2 - y1], width, height)
+            if line is not None:
+                lines.append(line)
+                existing_boxes.append(xyxy)
+        out.append(lines)
+    return out
 
 
 def _load_external_yaml_names(ds_dir: Path) -> dict[int, str]:
@@ -167,6 +193,79 @@ def _load_external_yaml_names(ds_dir: Path) -> dict[int, str]:
     return names
 
 
+def add_coco_pseudo_labels(
+    out_dir: Path | None = None,
+    *,
+    coco_weights: str | Path | None = None,
+    open_vocab_weights: str | None = None,
+    conf: float = 0.45,
+    batch_size: int = 32,
+    splits: tuple[str, ...] = ("train", "val"),
+    names: list[str] | None = None,
+) -> dict[str, dict[str, int]]:
+    """Append deduplicated batched COCO (and optional open-vocab) pseudo-labels to processed splits."""
+    from PIL import Image
+
+    paths = get_paths()
+    out = Path(out_dir) if out_dir is not None else (paths.processed / "detector")
+    if names is None:
+        parsed = _load_external_yaml_names(out)
+        names = [parsed[k] for k in sorted(parsed)] if parsed else list(V2_NAMES)
+    name_to_id = {n: i for i, n in enumerate(names)}
+    extra_map = {c: name_to_id[c] for c in ("motorcycle", "truck", "fire_hydrant", "sign_post") if c in name_to_id}
+    coco_model = _resolve_coco_model(coco_weights) if extra_map else None
+
+    ov_targets = {c: name_to_id[c] for c in OPEN_VOCAB_PROMPTS if c in name_to_id}
+    ov_prompts = [OPEN_VOCAB_PROMPTS[c] for c in ov_targets]
+    prompt_to_canon = {OPEN_VOCAB_PROMPTS[c]: c for c in ov_targets}
+    ov_model = _resolve_open_vocab_model(open_vocab_weights, ov_prompts) if ov_targets else None
+
+    pseudo_cids = set(extra_map.values()) | (set(ov_targets.values()) if ov_model is not None else set())
+    added: dict[str, dict[str, int]] = {}
+    for split in splits:
+        img_dir = out / "images" / split
+        lbl_dir = out / "labels" / split
+        if not img_dir.is_dir():
+            continue
+        imgs = sorted(p for p in img_dir.iterdir() if p.suffix.lower() in IMAGE_EXTS)
+        cnt: collections.Counter[str] = collections.Counter()
+        for s0 in range(0, len(imgs), batch_size):
+            chunk = imgs[s0 : s0 + batch_size]
+            batch_items: list[tuple[Path, int, int, list[list[float]]]] = []
+            existing_lines_list: list[list[str]] = []
+            lbl_paths: list[Path] = []
+            for p in chunk:
+                with Image.open(p) as im:
+                    w, h = im.size
+                lp = lbl_dir / f"{p.stem}.txt"
+                raw_lines = [ln for ln in lp.read_text(encoding="utf-8").splitlines() if ln.strip()] if lp.is_file() else []
+                keep_lines = [ln for ln in raw_lines if int(ln.split()[0]) not in pseudo_cids]
+                existing_lines_list.append(keep_lines)
+                lbl_paths.append(lp)
+                batch_items.append((p, w, h, _yolo_lines_to_xyxy(keep_lines, w, h)))
+            extras = _pseudo_label_batch(coco_model, batch_items, extra_map, conf=conf)
+            ov_extras = (
+                _pseudo_label_batch(
+                    ov_model,
+                    batch_items,
+                    ov_targets,
+                    conf=max(conf - 0.10, 0.25),
+                    prompt_to_canonical=prompt_to_canon,
+                )
+                if ov_model is not None
+                else [[] for _ in batch_items]
+            )
+            for lp, base_lines, extra_lines, ov_lines in zip(lbl_paths, existing_lines_list, extras, ov_extras):
+                new_lines = extra_lines + ov_lines
+                merged = base_lines + new_lines
+                lp.write_text("\n".join(merged) + ("\n" if merged else ""), encoding="utf-8")
+                for ln in new_lines:
+                    cnt[names[int(ln.split()[0])]] += 1
+        added[split] = dict(cnt)
+        print(f"[detector] pseudo-labeled {split}: {added[split]}", flush=True)
+    return added
+
+
 def _merge_external_yolo_dir(
     ext_dir: Path,
     out: Path,
@@ -176,6 +275,7 @@ def _merge_external_yolo_dir(
     waterline_aug_prob: float = 0.0,
     max_per_split: int = 0,
     rng: random.Random,
+    seen_sha: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Merge an external YOLO-format dataset (images/{split}, labels/{split}) with class remapping."""
     ext_names = _load_external_yaml_names(ext_dir)
@@ -191,7 +291,7 @@ def _merge_external_yolo_dir(
 
     tag = ext_dir.name
     merged_stats: dict[str, dict[str, Any]] = {}
-    for split in SPLITS:
+    for split in ("test", "val", "train"):
         img_d = ext_dir / "images" / split
         lbl_d = ext_dir / "labels" / split
         if not img_d.is_dir() or not lbl_d.is_dir():
@@ -205,6 +305,11 @@ def _merge_external_yolo_dir(
         n_imgs = 0
         n_aug = 0
         for img_p in img_files:
+            if seen_sha is not None:
+                dig = sha256_file(img_p)
+                if dig in seen_sha:
+                    continue
+                seen_sha.add(dig)
             lbl_p = lbl_d / f"{img_p.stem}.txt"
             if not lbl_p.is_file():
                 continue
@@ -230,7 +335,6 @@ def _merge_external_yolo_dir(
                 cnt[names[int(ln.split()[0])]] += 1
             n_imgs += 1
 
-            # Optional synthetic waterline occlusion copy (train split only).
             if split == "train" and waterline_aug_prob > 0.0 and rng.random() < waterline_aug_prob:
                 aug_im, aug_lines = augment_yolo_sample(img_p, remapped, rng=rng)
                 if aug_lines:
@@ -247,26 +351,6 @@ def _merge_external_yolo_dir(
     return merged_stats
 
 
-def _resolve_teacher_model(teacher_arg: str | None) -> Any:
-    from ultralytics import YOLO
-
-    if teacher_arg:
-        return YOLO(teacher_arg)
-    if pretrained_detector_weights().is_file():
-        return YOLO(str(pretrained_detector_weights()))
-    return None
-
-
-def _resolve_open_vocab_model(ov_arg: str | None, prompts: list[str]) -> Any:
-    if not ov_arg or not prompts:
-        return None
-    from ultralytics import YOLOWorld
-
-    model = YOLOWorld(ov_arg)
-    model.set_classes(prompts)
-    return model
-
-
 def build(
     out_dir: Path | None = None,
     *,
@@ -275,7 +359,8 @@ def build(
     pseudo_label_missing: bool = True,
     pseudo_conf: float = 0.45,
     pseudo_splits: tuple[str, ...] = ("train", "val"),
-    teacher_model_name: str | None = None,
+    teacher_model_name: str | Path | None = None,
+    coco_weights: str | Path | None = None,
     open_vocab_model_name: str | None = None,
     extra_yolo_dirs: tuple[Path, ...] = (),
     waterline_aug_prob: float = 0.40,
@@ -303,18 +388,8 @@ def build(
         (out / "images" / split).mkdir(parents=True, exist_ok=True)
         (out / "labels" / split).mkdir(parents=True, exist_ok=True)
 
-    coco_extra_classes = [c for c in ("motorcycle", "truck", "fire_hydrant", "sign_post") if c in name_to_id]
-    coco_extra_map = {c: name_to_id[c] for c in coco_extra_classes}
-    coco_model = _resolve_teacher_model(teacher_model_name) if (pseudo_label_missing and coco_extra_map) else None
-
-    ov_targets = {c: name_to_id[c] for c in OPEN_VOCAB_PROMPTS if c in name_to_id}
-    ov_prompts = [OPEN_VOCAB_PROMPTS[c] for c in ov_targets]
-    prompt_to_canon = {OPEN_VOCAB_PROMPTS[c]: c for c in ov_targets}
-    ov_model = _resolve_open_vocab_model(open_vocab_model_name, ov_prompts) if (pseudo_label_missing and ov_targets) else None
-
     exclusions = load_exclusions("flooddet")
     stats: dict[str, Any] = {}
-    pseudo_split_set = set(pseudo_splits)
     # Process test -> val -> train so exact SHA-256 duplicates never leak across splits (Gate D1).
     seen_sha: set[str] = set()
     for split in ("test", "val", "train"):
@@ -325,7 +400,6 @@ def build(
             anns_by_img[ann["image_id"]].append(ann)
         excluded = set(exclusions.get(split, []))
         cnt: collections.Counter[str] = collections.Counter()
-        pseudo_cnt: collections.Counter[str] = collections.Counter()
         n_imgs = 0
         for image in data["images"]:
             src = src_root / split / image["file_name"]
@@ -336,7 +410,6 @@ def build(
                 continue
             seen_sha.add(digest)
             lines: list[str] = []
-            gt_xyxy: list[list[float]] = []
             for ann in anns_by_img[image["id"]]:
                 obj = cats[ann["category_id"]]["object_type"]
                 if obj not in name_to_id:
@@ -344,55 +417,29 @@ def build(
                 line = _yolo_line(name_to_id[obj], ann["bbox"], image["width"], image["height"])
                 if line is not None:
                     lines.append(line)
-                    gt_xyxy.append(_xywh_to_xyxy(ann["bbox"], image["width"], image["height"]))
                     cnt[obj] += 1
-
-            if split in pseudo_split_set:
-                if coco_model is not None:
-                    extra_lines, added = _pseudo_label_extra(
-                        coco_model,
-                        src,
-                        image["width"],
-                        image["height"],
-                        coco_extra_map,
-                        existing_xyxy=gt_xyxy,
-                        conf=pseudo_conf,
-                    )
-                    lines.extend(extra_lines)
-                    gt_xyxy.extend(added)
-                    for ln in extra_lines:
-                        cname = names[int(ln.split()[0])]
-                        cnt[cname] += 1
-                        pseudo_cnt[cname] += 1
-                if ov_model is not None:
-                    ov_lines, added_ov = _pseudo_label_extra(
-                        ov_model,
-                        src,
-                        image["width"],
-                        image["height"],
-                        ov_targets,
-                        existing_xyxy=gt_xyxy,
-                        conf=max(pseudo_conf - 0.10, 0.25),
-                        prompt_to_canonical=prompt_to_canon,
-                    )
-                    lines.extend(ov_lines)
-                    gt_xyxy.extend(added_ov)
-                    for ln in ov_lines:
-                        cname = names[int(ln.split()[0])]
-                        cnt[cname] += 1
-                        pseudo_cnt[cname] += 1
-
             link_or_copy(src, out / "images" / split / image["file_name"])
             (out / "labels" / split / f"{Path(image['file_name']).stem}.txt").write_text(
                 "\n".join(lines) + ("\n" if lines else ""),
                 encoding="utf-8",
             )
             n_imgs += 1
-        stats[split] = {
-            "images": n_imgs,
-            "per_class": dict(cnt),
-            "pseudo_per_class": dict(pseudo_cnt),
-        }
+        stats[split] = {"images": n_imgs, "per_class": dict(cnt), "pseudo_per_class": {}}
+
+    if pseudo_label_missing and (unified_6class or extended_13class):
+        teacher_w = teacher_model_name or coco_weights
+        added = add_coco_pseudo_labels(
+            out,
+            coco_weights=teacher_w,
+            open_vocab_weights=open_vocab_model_name,
+            conf=pseudo_conf,
+            splits=pseudo_splits,
+            names=names,
+        )
+        for split, extra_cnt in added.items():
+            stats[split]["pseudo_per_class"] = dict(extra_cnt)
+            for cname, val in extra_cnt.items():
+                stats[split]["per_class"][cname] = stats[split]["per_class"].get(cname, 0) + val
 
     rng = random.Random(SEED)
     external_stats: dict[str, Any] = {}
@@ -406,6 +453,7 @@ def build(
                 waterline_aug_prob=waterline_aug_prob,
                 max_per_split=max_external_per_split,
                 rng=rng,
+                seen_sha=seen_sha,
             )
 
     yaml_text = (
@@ -435,21 +483,34 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pseudo-label-coco", dest="pseudo_label_coco", action="store_true", default=True)
     ap.add_argument("--no-pseudo-label-coco", dest="pseudo_label_coco", action="store_false")
     ap.add_argument("--teacher-model", default=None, help="COCO teacher weights (e.g. yolo11x.pt)")
+    ap.add_argument("--coco-model", default=None, help="alias for --teacher-model")
     ap.add_argument("--open-vocab-model", default=None, help="optional YOLO-World weights for non-COCO classes")
     ap.add_argument("--pseudo-conf", type=float, default=0.45)
     ap.add_argument("--pseudo-splits", default="train,val", help="comma-separated splits to pseudo-label")
+    ap.add_argument("--append-pseudo-only", action="store_true", help="only append/refresh pseudo-labels on existing processed dir")
     ap.add_argument("--extra-yolo-dir", action="append", default=[], help="external YOLO dataset dir to merge (repeatable)")
     ap.add_argument("--waterline-aug-prob", type=float, default=0.40, help="synthetic bottom-water occlusion prob on external train images")
     ap.add_argument("--max-external-per-split", type=int, default=0, help="cap images per split from each external dir (0=unlimited)")
     args = ap.parse_args(argv)
+    teacher_w = args.teacher_model or args.coco_model
+    splits = tuple(s.strip() for s in args.pseudo_splits.split(",") if s.strip())
+    if args.append_pseudo_only:
+        add_coco_pseudo_labels(
+            Path(args.out) if args.out else None,
+            coco_weights=teacher_w,
+            open_vocab_weights=args.open_vocab_model,
+            conf=args.pseudo_conf,
+            splits=splits,
+        )
+        return 0
     build(
         Path(args.out) if args.out else None,
         unified_6class=not args.legacy_5class,
         extended_13class=args.extended_13class,
         pseudo_label_missing=args.pseudo_label_coco,
         pseudo_conf=args.pseudo_conf,
-        pseudo_splits=tuple(s.strip() for s in args.pseudo_splits.split(",") if s.strip()),
-        teacher_model_name=args.teacher_model,
+        pseudo_splits=splits,
+        teacher_model_name=teacher_w,
         open_vocab_model_name=args.open_vocab_model,
         extra_yolo_dirs=tuple(Path(p) for p in args.extra_yolo_dir),
         waterline_aug_prob=args.waterline_aug_prob,

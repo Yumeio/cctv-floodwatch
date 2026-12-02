@@ -376,6 +376,21 @@ def build_registry(
     return ModelRegistry(root=root)
 
 
+def resolve_scene_backend(
+    registry: ModelRegistry,
+    scene_config: dict[str, Any] | None = None,
+) -> str:
+    """Resolve scene backend from ``scene_config``, auto-selecting v2 ``segformer_multitask`` when present."""
+    explicit = (scene_config or {}).get("backend") or (scene_config or {}).get("segmenter")
+    if explicit:
+        return str(explicit)
+    if registry.exists("water_presence") or (
+        registry.has_spec("water_presence") and not (registry.exists("presence") and registry.exists("water"))
+    ):
+        return "segformer_multitask"
+    return "yolo"
+
+
 def load_stages(
     *,
     head: str | Path | None = None,
@@ -455,15 +470,7 @@ def load_stages(
         detector = ObjectDetector(reg, dev, cfg)
         det_info = {**reg.info(["detector"])["detector"], "backend": f"pytorch:{dev.type}"}
 
-    explicit_backend = (scene_config or {}).get("backend") or (scene_config or {}).get("segmenter")
-    if explicit_backend:
-        backend_kind = explicit_backend
-    elif reg.exists("water_presence") or (
-        reg.has_spec("water_presence") and not (reg.exists("presence") and reg.exists("water"))
-    ):
-        backend_kind = "segformer_multitask"
-    else:
-        backend_kind = "yolo"
+    backend_kind = resolve_scene_backend(reg, scene_config)
     versions: dict[str, Any] = {
         "runtime_backend": runtime_backend,
         "detector": det_info,

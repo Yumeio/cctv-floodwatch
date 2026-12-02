@@ -173,6 +173,14 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--epochs-det", type=int, default=50)
     ap.add_argument("--epochs-sub", type=int, default=15)
     ap.add_argument("--static-onnx", action="store_true", help="export static batch=1 ONNX for water_presence")
+    ap.add_argument("--workers", type=int, default=None, help="DataLoader workers (defaults to min(4, cpu_count))")
+    ap.add_argument("--pseudo-label-coco", action="store_true", default=True, help="add COCO pseudo-labels when building detector")
+    ap.add_argument("--no-pseudo-label-coco", dest="pseudo_label_coco", action="store_false")
+    ap.add_argument("--coco-model", default=None, help="alias for --teacher-det (COCO YOLO weights)")
+    ap.add_argument("--det-cache", default="false", choices=["false", "ram", "disk"], help="YOLO detector dataset cache")
+    ap.add_argument("--sub-cache-ram", action="store_true", help="preload submergence RGB crops into RAM for GPU aug")
+    ap.add_argument("--sub-lr", type=float, default=None, help="override submergence learning rate")
+    ap.add_argument("--sub-undercall-weight", type=float, default=0.35, help="under-call penalty for deep water")
     ap.add_argument("--no-onnx", action="store_true", help="skip ONNX exports")
     return ap
 
@@ -186,8 +194,9 @@ def main(argv: list[str] | None = None) -> int:
     env["FLOODWATCH_DATA"] = args.data_dir
     env["FLOODWATCH_RUNS"] = args.runs_dir
     py = sys.executable
+    workers = str(args.workers if args.workers is not None else min(4, max(2, os.cpu_count() or 2)))
 
-    print(f"[colab] profile={args.profile} config={cfg}", flush=True)
+    print(f"[colab] profile={args.profile} workers={workers} config={cfg}", flush=True)
 
     det_dataset = "detector_v21" if args.extended_13class else "detector"
 
@@ -197,11 +206,16 @@ def main(argv: list[str] | None = None) -> int:
             w_build.extend(["--extra-hard-neg-dir", args.extra_hard_neg_dir])
         _run(w_build, env)
 
-        d_build = [py, "-m", "floodwatch", "data", "build", "detector", "--pseudo-label-coco"]
+        d_build = [py, "-m", "floodwatch", "data", "build", "detector"]
+        if args.pseudo_label_coco:
+            d_build.append("--pseudo-label-coco")
+        else:
+            d_build.append("--no-pseudo-label-coco")
         if args.extended_13class:
             d_build.append("--extended-13class")
-        if args.teacher_det:
-            d_build.extend(["--teacher-model", args.teacher_det])
+        teacher_w = args.teacher_det or args.coco_model
+        if teacher_w:
+            d_build.extend(["--teacher-model", teacher_w])
         if args.open_vocab_det:
             d_build.extend(["--open-vocab-model", args.open_vocab_det])
         for ext_d in args.extra_yolo_dir:
@@ -220,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
             "--arch", str(cfg["water_arch"]),
             "--imgsz", str(cfg["water_imgsz"]),
             "--batch", str(cfg["water_batch"]),
+            "--workers", workers,
             "--run", "water_presence_v2",
             "--epochs", str(args.epochs_water),
         ]
@@ -236,6 +251,8 @@ def main(argv: list[str] | None = None) -> int:
             "--model", str(cfg["detector_model"]),
             "--imgsz", str(cfg["det_imgsz"]),
             "--batch", str(cfg["det_batch"]),
+            "--workers", workers,
+            "--cache", str(args.det_cache),
             "--run", "detector_v2",
             "--epochs", str(args.epochs_det),
         ]
@@ -256,13 +273,18 @@ def main(argv: list[str] | None = None) -> int:
             "--backbone", str(cfg["sub_backbone"]),
             "--channels", str(cfg["channels"]),
             "--batch", str(cfg["sub_batch"]),
+            "--workers", workers,
             "--use-geom",
             "--geom-dim", str(args.geom_dim),
             "--balance", str(args.sub_balance),
-            "--undercall-weight", "0.35",
+            "--undercall-weight", str(args.sub_undercall_weight),
             "--run", "submergence_v2",
             "--epochs", str(args.epochs_sub),
         ]
+        if args.sub_lr is not None:
+            cmd.extend(["--lr", str(args.sub_lr)])
+        if args.sub_cache_ram:
+            cmd.append("--cache-ram")
         if export_onnx:
             cmd.append("--export-onnx")
         _run(cmd, env)

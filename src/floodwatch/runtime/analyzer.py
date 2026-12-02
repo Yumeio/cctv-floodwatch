@@ -146,11 +146,14 @@ class FloodAnalyzer:
         )
         keep: list[dict[str, Any]] = []
         for d in cleaned:
+            cls_name = str(d.get("cls") or "")
+            if self.tables.is_static_class(cls_name):
+                continue
             box = _clip_box(d["box"], W, H)
             if (box[3] - box[1]) < cfg["min_box_height_px"] or (box[2] - box[0]) < cfg["min_box_width_px"]:
                 continue
             try:
-                grp = self.tables.group_of(d["cls"])
+                grp = self.tables.group_of(cls_name)
             except Exception:
                 continue
             keep.append({**d, "box": box, "group": grp})
@@ -200,7 +203,7 @@ class FloodAnalyzer:
         levels = tuple(cfg["quantile_levels"])
         raw_ev: list[dict[str, Any]] = []
         for (k, _), p, geom in zip(valid_pairs, probs, geom_features):
-            mean_h, sd_h = self.tables.height_prior(k["group"])
+            mean_h, sd_h = self.tables.class_height_prior(k["cls"])
             q = cm_quantiles(p, mean_h, sd_h, levels, edges=self.tables.edges)[0]
             raw_ev.append(
                 {
@@ -241,6 +244,56 @@ class FloodAnalyzer:
                 out.append(vertical_ref.segment_estimate(seg, pt, water_mask))
             except Exception as exc:
                 out.append({"usable": False, "name": seg.get("name"), "reason": f"{type(exc).__name__}: {exc}"})
+        return out
+
+    def _detected_static_segments(
+        self,
+        image: Image.Image,
+        dets: Sequence[dict[str, Any]],
+        water_mask: np.ndarray | None,
+        water_fraction: float | None,
+    ) -> list[dict[str, Any]]:
+        """Measure static roadside objects (e.g. bollard, traffic_cone) directly via ``vertical_ref``."""
+        if water_mask is None:
+            return []
+        W, H = image.size
+        cfg = self.cfg
+        ecfg = cfg.get("evidence") or {}
+        margin = float(ecfg.get("truncation_margin_px", DEFAULT_TRUNCATION_MARGIN_PX))
+        wc_min = float(ecfg.get("water_contact_min", DEFAULT_WATER_CONTACT_MIN))
+        min_wf = float(ecfg.get("min_mask_frac_for_contact", DEFAULT_MIN_MASK_FRAC_FOR_CONTACT))
+        out: list[dict[str, Any]] = []
+        for idx, d in enumerate(dedupe_detections(dets, iou_thr=float(ecfg.get("dedupe_iou", 0.55)))):
+            cls_name = str(d.get("cls") or "")
+            spec = self.tables.static_class_spec(cls_name)
+            if spec is None:
+                continue
+            box = _clip_box(d["box"], W, H)
+            if (box[3] - box[1]) < cfg["min_box_height_px"] or (box[2] - box[0]) < cfg["min_box_width_px"]:
+                continue
+            if box[1] <= margin or box[3] >= H - margin:
+                continue
+            if water_fraction is not None and float(water_fraction) >= min_wf:
+                wc = box_water_contact(box, water_mask)
+                if wc is not None and wc < wc_min:
+                    continue
+            mean_h, sd_h = self.tables.class_height_prior(cls_name)
+            cx = 0.5 * (box[0] + box[2])
+            seg = {
+                "name": f"det:{cls_name}:{idx}",
+                "kind": "detected_static",
+                "base_xy": [cx, box[3]],
+                "top_xy": [cx, box[1]],
+                "height_cm": mean_h,
+                "height_sd_cm": sd_h,
+                "object_half_width_px": int(round(0.5 * (box[2] - box[0]))),
+                "mode": str(spec.get("mode") or "sides"),
+                "severity": True,
+            }
+            try:
+                out.append(vertical_ref.segment_estimate(seg, None, water_mask))
+            except Exception as exc:
+                out.append({"usable": False, "name": seg["name"], "reason": f"{type(exc).__name__}: {exc}"})
         return out
 
     @staticmethod
@@ -552,7 +605,7 @@ class FloodAnalyzer:
                 schema_rec.validate(rec, scale=self.scale)
                 return _finish(water_mask=water_mask, detections=dets, evidence_dropped=dropped)
 
-        seg_est = self._segment_estimates(water_mask)
+        seg_est = self._segment_estimates(water_mask) + self._detected_static_segments(rgb, dets, water_mask, wf)
 
         if scene_prediction is not None:
             if scene_prediction["abstain"]:
