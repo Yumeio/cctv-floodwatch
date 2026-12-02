@@ -1,4 +1,4 @@
-"""Train YOLO object detector (6-class unified YOLO11m for v2 Colab, or legacy 5-class det_a)."""
+"""Train unified v2 YOLO11 reference-object detector (6-class v2 or 13-class v2.1)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import argparse
 import json
 
 from floodwatch.config.gates import detector_gates
-from floodwatch.config.models import pretrained_detector_weights
 from floodwatch.config.paths import SEED, get_paths
 from floodwatch.core.io import write_json
 from floodwatch.core.time import now_iso
@@ -15,8 +14,8 @@ from floodwatch.training.common import best_weights, run_dir
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Train FloodWatch object detector.")
-    ap.add_argument("--dataset", default="detector", help="processed dataset folder (detector or det_a)")
+    ap = argparse.ArgumentParser(description="Train FloodWatch v2 object detector.")
+    ap.add_argument("--dataset", default="detector", help="processed dataset folder (detector or detector_v21)")
     ap.add_argument("--run", required=True)
     ap.add_argument("--epochs", type=int, default=50)
     ap.add_argument("--imgsz", type=int, default=640)
@@ -24,7 +23,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--cache", default="false", choices=["false", "ram", "disk"], help="Ultralytics dataset cache mode")
     ap.add_argument("--patience", type=int, default=12)
-    ap.add_argument("--model", default="yolo11m.pt", help="base YOLO weights (e.g. yolo11m.pt or pretrained/yolo26n.pt)")
+    ap.add_argument("--model", default="yolo11m.pt", help="base YOLO11 weights (e.g. yolo11n.pt, yolo11s.pt, yolo11m.pt)")
     ap.add_argument("--device", default="0")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--export-onnx", action="store_true")
@@ -32,8 +31,6 @@ def main(argv: list[str] | None = None) -> int:
 
     paths = get_paths()
     data = paths.processed / args.dataset / "dataset.yaml"
-    if not data.is_file() and args.dataset == "detector" and (paths.processed / "det_a" / "dataset.yaml").is_file():
-        data = paths.processed / "det_a" / "dataset.yaml"
     rdir = run_dir(args.run)
 
     from ultralytics import YOLO
@@ -42,10 +39,7 @@ def main(argv: list[str] | None = None) -> int:
         model = YOLO(str(rdir / "weights" / "last.pt"))
         model.train(resume=True)
     else:
-        base = args.model
-        if base == "legacy" and pretrained_detector_weights().is_file():
-            base = str(pretrained_detector_weights())
-        model = YOLO(base)
+        model = YOLO(args.model)
         cache_val: bool | str = False if args.cache == "false" else args.cache
         model.train(
             data=str(data),

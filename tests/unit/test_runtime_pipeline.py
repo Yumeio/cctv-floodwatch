@@ -231,3 +231,54 @@ def test_analyzer_branches_scene_vertical_and_abstain():
     assert res_bol.record["abstain"] is None and res_bol.record["depth"] is not None
     assert res_bol.record["depth"]["method"] == "static_segment"
     assert 30.0 <= res_bol.record["depth"]["estimate_cm"] <= 55.0
+
+
+def test_early_exit_gating_skips_detector_and_head_on_dry_frames():
+    img = _textured_image(320, 240)
+    dry_mask = np.zeros((240, 320), dtype=np.uint8)
+    calls = {"det": 0, "head": 0}
+
+    def counting_det(_im):
+        calls["det"] += 1
+        return [{"cls": "person", "conf": 0.9, "box": [100, 80, 160, 220], "source": "detector"}]
+
+    def counting_head(crops, groups, **_kw):
+        calls["head"] += 1
+        return _make_head(lambda _i, _g: 0.2)(crops, groups)
+
+    # 1. Bone-dry frame (water_fraction < 0.001 AND presence < 0.05) -> skips detector & head!
+    an = FloodAnalyzer(
+        scene=lambda _im: {"presence": 0.01, "water_fraction": 0.0, "water_mask": dry_mask},
+        detector=counting_det,
+        head=counting_head,
+    )
+    res_dry = an.analyze(img, name="dry.jpg")
+    validate(res_dry.record)
+    assert res_dry.early_exit is True
+    assert calls["det"] == 0 and calls["head"] == 0
+    assert res_dry.timings["detector_ms"] == 0.0 and res_dry.timings["head_ms"] == 0.0
+    assert res_dry.record["flood"]["is_flooded"] is False
+    assert res_dry.record["level"]["name"] == "b0"
+
+    # 2. Borderline frame (presence >= 0.05) -> does NOT early exit.
+    an_border = FloodAnalyzer(
+        scene=lambda _im: {"presence": 0.08, "water_fraction": 0.0, "water_mask": dry_mask},
+        detector=counting_det,
+        head=counting_head,
+    )
+    res_border = an_border.analyze(img, name="borderline.jpg")
+    validate(res_border.record)
+    assert res_border.early_exit is False
+    assert calls["det"] == 1
+
+    # 3. Explicitly disabling early_exit runs detector even on bone-dry frame.
+    an_off = FloodAnalyzer(
+        scene=lambda _im: {"presence": 0.001, "water_fraction": 0.0, "water_mask": dry_mask},
+        detector=counting_det,
+        head=counting_head,
+        early_exit=False,
+    )
+    res_off = an_off.analyze(img, name="dry_no_ee.jpg")
+    validate(res_off.record)
+    assert res_off.early_exit is False
+    assert calls["det"] == 2

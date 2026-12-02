@@ -155,13 +155,19 @@ def eval_rows(
 def load_head(ckpt: Path, device: Any) -> tuple[SubmergenceNet, dict[str, Any]]:
     import torch
 
+    from floodwatch.domain.tables import ObjectTables
+
     ck = torch.load(Path(ckpt), map_location=device, weights_only=False)
     cfg = ck.get("config", {})
+    tbl = ObjectTables.from_json()
+    ckpt_groups = tuple(cfg["groups"]) if cfg.get("groups") else tbl.groups
     net = SubmergenceNet(
+        num_bins_=int(cfg["num_bins"]) if cfg.get("num_bins") else tbl.num_bins,
+        num_groups=int(cfg.get("num_groups", len(ckpt_groups))),
         in_channels=int(cfg.get("in_channels", 3)),
         use_geom=bool(cfg.get("use_geom", False)),
         geom_dim=int(cfg.get("geom_dim", 3)),
-        backbone_name=str(cfg.get("backbone_name", "yolo_cls")),
+        backbone_name=str(cfg.get("backbone_name", "convnext_atto")),
         pretrained_backbone=False,
     ).to(device)
     net.load_state_dict(ck["model"], strict=True)

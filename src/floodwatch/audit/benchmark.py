@@ -1,4 +1,4 @@
-"""Latency, FPS, and accuracy benchmark comparing v1 vs v2 across PyTorch and ONNX Runtime."""
+"""Latency, FPS, early-exit, and accuracy benchmark for FloodWatch v2 across PyTorch, ONNX, and TensorRT."""
 
 from __future__ import annotations
 
@@ -18,7 +18,8 @@ from floodwatch.models.registry import ModelRegistry
 from floodwatch.runtime import flood_rule
 from floodwatch.runtime.analyzer import FloodAnalyzer
 from floodwatch.runtime.fusion import load_config
-from floodwatch.runtime.stages import load_stages
+from floodwatch.runtime.overlay import annotate, save_annotated_image
+from floodwatch.runtime.stages import build_registry, load_stages
 
 
 def select_batch_50(raw: Path) -> list[tuple[str, Path]]:
@@ -57,14 +58,12 @@ def run_profile(
     *,
     warmup: int = 3,
     out_jsonl: Path | None = None,
-    hybrid: bool = False,
+    annotate_dir: Path | None = None,
+    early_exit: bool | None = None,
 ) -> dict[str, Any]:
     paths = get_paths()
     cfg = load_config()
-    reg = ModelRegistry(
-        root=models_root,
-        manifest=(models_root / "manifest_hybrid.json") if hybrid else None,
-    )
+    reg = ModelRegistry(root=models_root)
     t_load0 = time.perf_counter()
     stages = load_stages(device=device, cfg=cfg, registry=reg, paths=paths, runtime_backend=runtime_backend)
     rule = flood_rule.load_rule(flood_rule.default_rule_path(stages.versions, paths.configs))
@@ -75,6 +74,7 @@ def run_profile(
         fusion_cfg=cfg,
         rule=rule,
         versions=stages.versions,
+        early_exit=early_exit,
     )
     _sync_cuda(device)
     load_s = time.perf_counter() - t_load0
@@ -87,11 +87,14 @@ def run_profile(
     lat_scene: list[float] = []
     lat_det: list[float] = []
     lat_head: list[float] = []
-    pos_ok = pos_tot = neg_ok = neg_tot = with_depth = 0
+    pos_ok = pos_tot = neg_ok = neg_tot = with_depth = early_exits = 0
     recs: list[dict[str, Any]] = []
 
+    if annotate_dir is not None:
+        annotate_dir.mkdir(parents=True, exist_ok=True)
+
     t_run0 = time.perf_counter()
-    for gt, im, nm in images:
+    for idx, (gt, im, nm) in enumerate(images, 1):
         t0 = time.perf_counter()
         res = analyzer.analyze(im, name=nm)
         _sync_cuda(device)
@@ -100,6 +103,11 @@ def run_profile(
         lat_scene.append(float(res.timings.get("scene_ms", 0.0)))
         lat_det.append(float(res.timings.get("detector_ms", 0.0)))
         lat_head.append(float(res.timings.get("head_ms", 0.0)))
+        early_exits += int(res.early_exit)
+
+        if annotate_dir is not None:
+            vis = annotate(im, res.record, res.water_mask)
+            save_annotated_image(annotate_dir / f"{idx:02d}_{gt}_{Path(nm).stem}_annotated.jpg", vis)
 
         rec = dict(res.record)
         rec["ground_truth"] = gt
@@ -136,6 +144,8 @@ def run_profile(
         "scene_ms": round(float(np.mean(lat_scene)), 2),
         "detector_ms": round(float(np.mean(lat_det)), 2),
         "head_ms": round(float(np.mean(lat_head)), 2),
+        "early_exits": early_exits,
+        "early_exit_rate": round(early_exits / max(len(images), 1), 4),
         "pos_ok": pos_ok,
         "pos_total": pos_tot,
         "neg_ok": neg_ok,
@@ -147,13 +157,14 @@ def run_profile(
 
 def format_table(results: list[dict[str, Any]]) -> str:
     lines = [
-        "| Profile | Device | FPS | Mean (ms) | P50 (ms) | P95 (ms) | Scene | Det | Head | Acc | POS | NEG |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Profile | Device | FPS | Mean (ms) | P50 (ms) | P95 (ms) | Scene | Det | Head | EarlyExit | Acc | POS | NEG |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in results:
         lines.append(
             f"| {r['profile']} | {r['device']} | {r['fps']:.2f} | {r['mean_ms']:.1f} | {r['p50_ms']:.1f} | {r['p95_ms']:.1f} "
             f"| {r['scene_ms']:.1f} | {r['detector_ms']:.1f} | {r['head_ms']:.1f} "
+            f"| {r['early_exits']}/{r['images']} "
             f"| {r['accuracy']:.2%} | {r['pos_ok']}/{r['pos_total']} | {r['neg_ok']}/{r['neg_total']} |"
         )
     return "\n".join(lines)
@@ -162,10 +173,13 @@ def format_table(results: list[dict[str, Any]]) -> str:
 def main(argv: list[str] | None = None) -> int:
     import torch
 
-    ap = argparse.ArgumentParser(description="Benchmark v1 vs v2 speed & accuracy across PyTorch/ONNX & CPU/CUDA.")
+    ap = argparse.ArgumentParser(description="Benchmark FloodWatch v2 speed, early-exit, & accuracy across PyTorch/ONNX/TRT.")
+    ap.add_argument("--models-dir", default=None, help="override v2 models directory")
     ap.add_argument("--warmup", type=int, default=3)
     ap.add_argument("--out", default=None)
     ap.add_argument("--out-dir", default=None, help="optional directory to dump per-profile JSONL predictions")
+    ap.add_argument("--annotate-dir", default=None, help="optional directory to save annotated benchmark JPEGs")
+    ap.add_argument("--no-early-exit", action="store_true", help="disable dry-frame early-exit gating")
     ap.add_argument("--cpu-only", action="store_true")
     args = ap.parse_args(argv)
 
@@ -179,41 +193,51 @@ def main(argv: list[str] | None = None) -> int:
         with Image.open(fp) as im:
             loaded.append((gt, im.convert("RGB"), fp.name))
 
-    v1_root = paths.models
-    v2_root = paths.models / "models_v2_edge"
-    configs: list[tuple[str, Path, str, str, bool]] = []
-    if (v1_root / "presence.pt").is_file():
-        configs.append(("v1_pytorch_cpu", v1_root, "pytorch", "cpu", False))
+    v2_root = build_registry(args.models_dir, paths=paths).root
+    configs: list[tuple[str, Path, str, str]] = []
     if (v2_root / "water_presence.pt").is_file():
-        configs.append(("v2_pytorch_cpu", v2_root, "pytorch", "cpu", False))
+        configs.append(("v2_pytorch_cpu", v2_root, "pytorch", "cpu"))
     if (v2_root / "water_presence.onnx").is_file():
-        configs.append(("v2_onnx_cpu", v2_root, "onnx", "cpu", False))
+        configs.append(("v2_onnx_cpu", v2_root, "onnx", "cpu"))
 
     if not args.cpu_only and torch.cuda.is_available():
-        if (v1_root / "presence.pt").is_file():
-            configs.append(("v1_pytorch_cuda", v1_root, "pytorch", "cuda:0", False))
-        if (v1_root / "manifest_hybrid.json").is_file() and (v2_root / "submergence.pt").is_file():
-            configs.append(("hybrid_pytorch_cuda", v1_root, "pytorch", "cuda:0", True))
         if (v2_root / "water_presence.pt").is_file():
-            configs.append(("v2_pytorch_cuda", v2_root, "pytorch", "cuda:0", False))
+            configs.append(("v2_pytorch_cuda", v2_root, "pytorch", "cuda:0"))
         if (v2_root / "water_presence.onnx").is_file():
-            configs.append(("v2_onnx_cuda", v2_root, "onnx", "cuda:0", False))
+            configs.append(("v2_onnx_cuda", v2_root, "onnx", "cuda:0"))
         if (v2_root / "water_presence_fp16.engine").is_file() or (v2_root / "water_presence.onnx").is_file():
             try:
                 import tensorrt  # noqa: F401
 
-                configs.append(("v2_trt_fp16", v2_root, "trt", "cuda:0", False))
-                if (v1_root / "manifest_hybrid.json").is_file() and (v2_root / "submergence_fp16.engine").is_file():
-                    configs.append(("hybrid_trt_fp16", v1_root, "trt", "cuda:0", True))
+                configs.append(("v2_trt_fp16", v2_root, "trt", "cuda:0"))
             except ImportError:
                 pass
 
     results = []
-    for label, root, rt, dev, is_hybrid in configs:
+    ee_override = False if args.no_early_exit else None
+    for label, root, rt, dev in configs:
         out_jsonl = (Path(args.out_dir) / f"{label}.jsonl") if args.out_dir else None
-        results.append(run_profile(label, root, rt, dev, loaded, warmup=args.warmup, out_jsonl=out_jsonl, hybrid=is_hybrid))
+        ann_dir = (Path(args.annotate_dir) / label) if args.annotate_dir else None
+        results.append(
+            run_profile(
+                label,
+                root,
+                rt,
+                dev,
+                loaded,
+                warmup=args.warmup,
+                out_jsonl=out_jsonl,
+                annotate_dir=ann_dir,
+                early_exit=ee_override,
+            )
+        )
 
-    payload = {"generated_at": now_iso(), "cuda_device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None, "results": results}
+    payload = {
+        "generated_at": now_iso(),
+        "cuda_device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+        "early_exit": not args.no_early_exit,
+        "results": results,
+    }
     if args.out:
         write_json(Path(args.out), payload)
     print(format_table(results))

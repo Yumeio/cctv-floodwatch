@@ -7,10 +7,8 @@ Tài liệu hướng dẫn huấn luyện bộ 3 model v2 trên Google Colab (`T
 | Stage | Profile **`edge` (mặc định — cho camera / Jetson Nano)** | Profile **`standard` (server / GPU ≥ 8 GB)** | Vai trò trong pipeline v2 |
 |---|---|---|---|
 | **1. Water + Presence** | `SegFormer-B0` (`nvidia/mit-b0`, `384×384`) | `SegFormer-B2` (`nvidia/mit-b2`, `512×512`) | Multi-task: phân vùng nước + phân loại ngập chung 1 backbone, không cần mạng khi load nhờ lưu `segformer_config` trong `.pt`. |
-| **2. Object Detector** | `YOLO11n` (6 lớp, `512×512`) | `YOLO11m` (6 lớp, `640×640`) | 1 detector hợp nhất (`person, bicycle, motorcycle, car, bus, truck`), bỏ `aux_detector`. |
-| **3. Submergence Head** | `ConvNeXt-Atto` + Box Geometry (`4` kênh `RGBM`, `224×224`) | `ConvNeXt-Tiny` + Box Geometry (`4` kênh `RGBM`, `224×224`) | Giữ nguyên mép nước (`Resize`), kèm mask nước crop + `[aspect_ratio, rel_height, water_contact]` + phạt under-call. |
-
-> **Lưu ý về Hybrid local:** Trong lúc chờ train lại bộ v2.1 trên Colab, có thể chạy ngay cấu hình kết hợp **Hybrid** (`--hybrid`, file `models/manifest_hybrid.json`): ghép `presence.pt` + `water.pt` + `det_a+coco` của v1 với `submergence` ConvNeXt-Atto của v2 (hỗ trợ TRT FP16).
+| **2. Object Detector** | `YOLO11n` (6/13 lớp, `512×512`) | `YOLO11m` (6/13 lớp, `640×640`) | 1 detector hợp nhất (`v2` 6 lớp hoặc `v2.1` 13 lớp gồm 8 động + 5 tĩnh). |
+| **3. Submergence Head** | `ConvNeXt-Atto` + Box Geometry (`4` kênh `RGBM`, `224×224`) | `ConvNeXt-Tiny` + Box Geometry (`4` kênh `RGBM`, `224×224`) | Giữ nguyên mép nước (`Resize`), kèm mask nước crop + vector hình học 3D/5D + phạt under-call. |
 
 ## 2. Chạy nhanh trên Google Colab
 

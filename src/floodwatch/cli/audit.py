@@ -7,8 +7,8 @@ from floodwatch.cli._dispatch import run_group
 USAGE = """usage: floodwatch audit <command> [options]
 
 commands:
-  smoke         run shipped models on real test images and validate Schema 3.0
-  bench         benchmark v1 vs v2 across PyTorch/ONNX and CPU/CUDA
+  smoke         run shipped v2 models on real test images and validate Schema 3.0
+  bench         benchmark v2 across PyTorch/ONNX/TRT and CPU/CUDA (with optional annotated output)
 """
 
 COMMANDS = {

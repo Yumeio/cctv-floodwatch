@@ -65,11 +65,8 @@ def best_threshold(scores: np.ndarray, y: np.ndarray, min_recall: float = 0.90) 
 
 
 def default_rule_path(versions: dict[str, Any] | None = None, configs_dir: Path | None = None) -> Path:
+    del versions
     cfg_dir = configs_dir or get_paths().configs
-    if versions and "water_presence" in versions:
-        v2_rule = cfg_dir / "flood_rule_v2.json"
-        if v2_rule.is_file():
-            return v2_rule
     return cfg_dir / "flood_rule.json"
 
 

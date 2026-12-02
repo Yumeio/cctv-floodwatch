@@ -39,6 +39,34 @@ def test_depth_scale_and_object_tables():
     assert ext.is_static_class("car") is False
     assert ext.class_height_prior("bollard") == (82.0, 8.0)
 
+    # Canonical object_tables.json static_vertical_priors work out of the box too.
+    assert tables.is_static_class("traffic_cone") is True
+    assert tables.class_height_prior("traffic_cone") == (70.0, 8.0)
+
+    # Dynamic groups: adding a 5th group validates cleanly in ObjectTables & Schema 3.0.
+    dyn_raw = copy.deepcopy(tables.raw)
+    dyn_raw["groups"]["van_pickup"] = {
+        "classes": ["van_pickup"],
+        "height_prior_cm": {"mean": 185.0, "sd": 15.0},
+    }
+    dyn_tbl = ObjectTables(raw=dyn_raw, edges=tables.edges)
+    assert dyn_tbl.num_groups == 5
+    assert dyn_tbl.group_index("van_pickup") == 4
+    rec5 = _valid_flooded_record()
+    rec5["evidence"] = [
+        {
+            "group": "van_pickup",
+            "cls": "van_pickup",
+            "box": [10.0, 20.0, 120.0, 140.0],
+            "conf": 0.9,
+            "interval_cm": [15.0, 25.0, 40.0],
+            "weight": 1.0,
+            "table_provenance": "hypothesis",
+            "source": "detector",
+        }
+    ]
+    validate(rec5, tables=dyn_tbl)
+
 
 def _valid_flooded_record() -> dict:
     rec = empty_record("image", "x.jpg")

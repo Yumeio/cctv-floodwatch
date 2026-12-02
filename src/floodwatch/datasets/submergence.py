@@ -1,9 +1,10 @@
-"""PyTorch dataset over the submergence manifest (FloodDET + STURM crops, v1 RGB & v2 RGBM+geom)."""
+"""PyTorch dataset over the submergence manifest (FloodDET + STURM crops, v2 RGB/RGBM+geom)."""
 
 from __future__ import annotations
 
 import csv
 import random
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from torch.utils.data import Dataset
 from torchvision import transforms
 
 from floodwatch.config.paths import get_paths, resolve_asset
-from floodwatch.domain.tables import GROUPS
+from floodwatch.domain.tables import ObjectTables
 
 SOURCES = ("flooddet", "sturm", "extra")
 _MEAN = [0.485, 0.456, 0.406]
@@ -99,6 +100,7 @@ class SubmergenceDataset(Dataset):
         size: int = 224,
         mask_dropout: float = 0.15,
         geom_dim: int = 3,
+        groups: Sequence[str] | None = None,
     ):
         self.rows = rows
         self.weights = weights or {}
@@ -107,6 +109,8 @@ class SubmergenceDataset(Dataset):
         self.train = bool(train)
         self.mask_dropout = float(mask_dropout)
         self.geom_dim = int(geom_dim)
+        self.groups = tuple(groups) if groups is not None else ObjectTables.from_json().groups
+        self.group_to_idx = {g: i for i, g in enumerate(self.groups)}
         self.tf = train_tf(self.size) if train else eval_tf(self.size)
         self.paths = get_paths()
 
@@ -154,7 +158,7 @@ class SubmergenceDataset(Dataset):
         src_name = r["source"] if r["source"] in SOURCES else "extra"
         return (
             x,
-            GROUPS.index(r["group"]),
+            self.group_to_idx[r["group"]],
             float(r["f_lo"]),
             float(r["f_hi"]),
             w,
@@ -201,10 +205,13 @@ def preload_submergence_cache(
     size: int = 224,
     workers: int = 4,
     geom_dim: int = 3,
+    groups: Sequence[str] | None = None,
 ) -> dict[str, torch.Tensor]:
     """Decode and pack ``rows`` into a contiguous ``uint8[N, 3, size, size]`` RAM tensor."""
     paths = get_paths()
     w_map = weights or {}
+    grp_names = tuple(groups) if groups is not None else ObjectTables.from_json().groups
+    grp_to_idx = {g: i for i, g in enumerate(grp_names)}
     n = len(rows)
     imgs = torch.empty((n, 3, size, size), dtype=torch.uint8)
     imgs_np = imgs.numpy()
@@ -235,7 +242,7 @@ def preload_submergence_cache(
 
     return {
         "imgs": imgs,
-        "groups": torch.tensor([GROUPS.index(r["group"]) for r in rows], dtype=torch.long),
+        "groups": torch.tensor([grp_to_idx[r["group"]] for r in rows], dtype=torch.long),
         "f_lo": torch.tensor([float(r["f_lo"]) for r in rows], dtype=torch.float32),
         "f_hi": torch.tensor([float(r["f_hi"]) for r in rows], dtype=torch.float32),
         "weight": torch.tensor(

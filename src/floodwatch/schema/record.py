@@ -7,7 +7,7 @@ import math
 from typing import Any
 
 from floodwatch.domain.scale import DepthScale
-from floodwatch.domain.tables import GROUPS
+from floodwatch.domain.tables import ObjectTables
 
 SCHEMA_VERSION = "3.0"
 DEPTH_KINDS = {"estimate", "measured"}
@@ -66,7 +66,11 @@ def level_block(depth_cm: float, p: float | None = None, scale: DepthScale | Non
     return ds.level_block(depth_cm, p=p)
 
 
-def validate(rec: dict[str, Any], scale: DepthScale | None = None) -> None:
+def validate(
+    rec: dict[str, Any],
+    scale: DepthScale | None = None,
+    tables: ObjectTables | None = None,
+) -> None:
     """Validate Schema 3.0 invariants; raises :class:`SchemaError` on the first violation."""
     if not isinstance(rec, dict):
         _fail("$", "record must be an object")
@@ -139,10 +143,11 @@ def validate(rec: dict[str, Any], scale: DepthScale | None = None) -> None:
         if level.get("id") != want or level.get("name") != ds.names[want]:
             _fail("level", f"inconsistent with depth.estimate_cm={est} under levels.json")
 
+    valid_groups = (tables or ObjectTables.from_json()).groups
     for i, ev in enumerate(rec["evidence"]):
         prefix = f"evidence[{i}]"
-        if ev.get("group") not in GROUPS:
-            _fail(f"{prefix}.group", f"must be one of {GROUPS}")
+        if ev.get("group") not in valid_groups:
+            _fail(f"{prefix}.group", f"must be one of {valid_groups}")
         box = ev.get("box")
         if not (isinstance(box, list) and len(box) == 4 and all(_is_num(x) for x in box)):
             _fail(f"{prefix}.box", "must be [x0, y0, x1, y1]")

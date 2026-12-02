@@ -1,4 +1,4 @@
-"""Fail-fast model registry with SHA-256 verification and clean canonical aliases."""
+"""Fail-fast v2 model registry with SHA-256 verification."""
 
 from __future__ import annotations
 
@@ -9,18 +9,6 @@ from pathlib import Path
 
 from floodwatch.config.paths import get_paths
 from floodwatch.core.io import sha256_file
-
-# Canonical names -> legacy manifest keys (bidirectional lookup supported).
-MODEL_ALIASES: dict[str, tuple[str, ...]] = {
-    "detector": ("det_a",),
-    "det_a": ("detector",),
-    "aux_detector": ("coco",),
-    "coco": ("aux_detector",),
-    "water": ("water_seg",),
-    "water_seg": ("water",),
-    "odu_water": ("odu_water_trt_fp16",),
-    "odu_water_trt_fp16": ("odu_water",),
-}
 
 
 class ModelNotFoundError(FileNotFoundError):
@@ -70,18 +58,13 @@ class ModelRegistry:
     def resolve_key(self, name: str) -> str:
         if name in self.specs:
             return name
-        for alias in MODEL_ALIASES.get(name, ()):
-            if alias in self.specs:
-                return alias
         raise KeyError(f"unknown model {name!r}; known: {sorted(self.specs)}")
 
     def spec(self, name: str) -> ModelSpec:
         return self.specs[self.resolve_key(name)]
 
     def has_spec(self, name: str) -> bool:
-        if name in self.specs:
-            return True
-        return any(alias in self.specs for alias in MODEL_ALIASES.get(name, ()))
+        return name in self.specs
 
     def path(self, name: str) -> Path:
         return self.root / self.spec(name).file

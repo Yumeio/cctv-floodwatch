@@ -1,9 +1,8 @@
-"""Submergence head: object crop -> distribution over submerged fraction f in [0, 1].
+"""Submergence head (v2): timm vision backbone -> distribution over submerged fraction f in [0, 1].
 
-Preserves 100% ``state_dict`` compatibility with shipped v1 checkpoints
-(``backbone_name="yolo_cls"``, ``in_channels=3``, ``use_geom=False``) while also
-supporting v2 ConvNeXt backbones (``timm``), 4-channel RGB+water-mask inputs
-(``in_channels=4``), and box-geometry conditioning (``use_geom=True``).
+Supports 3-channel RGB or 4-channel RGB+water-mask (``RGBM``) inputs, dynamic
+group counts loaded from ``configs/object_tables.json``, optional 3D/5D box
+geometry conditioning, and deterministic analytical depth quantiles.
 """
 
 from __future__ import annotations
@@ -15,63 +14,18 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from floodwatch.config.models import pretrained_cls_weights
-from floodwatch.domain.tables import GROUPS, f_bin_edges, num_bins
+from floodwatch.domain.tables import ObjectTables, f_bin_edges
+from floodwatch.models.depth_cdf import DEFAULT_GRID_SIZE, analytical_cm_quantiles
 from floodwatch.models.export import export_single_file_onnx
 
 
-def yolo_cls_backbone(in_channels: int = 3):
-    """Return ``(features, conv, pool)`` from the YOLO26n-cls backbone."""
-    from ultralytics import YOLO
-
-    seq = YOLO(str(pretrained_cls_weights())).model.model
-    features, conv, pool = seq[:10], seq[10].conv, seq[10].pool
-    if in_channels != 3:
-        _widen_first_conv(features, in_channels)
-    return features, conv, pool
-
-
-def timm_backbone(model_name: str = "convnext_tiny", in_channels: int = 4, pretrained: bool = True):
-    """Return ``(features, conv, pool, feat_dim)`` from a ``timm`` ConvNeXt/vision backbone."""
+def timm_backbone(model_name: str = "convnext_atto", in_channels: int = 4, pretrained: bool = True):
+    """Return ``(features, conv, pool, feat_dim)`` from a ``timm`` vision backbone."""
     import timm
 
     net = timm.create_model(model_name, pretrained=pretrained, in_chans=in_channels, num_classes=0)
     feat_dim = int(getattr(net, "num_features", 768))
     return net, nn.Identity(), nn.Identity(), feat_dim
-
-
-def _widen_first_conv(module: nn.Module, in_channels: int) -> None:
-    """Adjust the first Conv2d to accept ``in_channels`` (e.g. RGB + water mask)."""
-    for name, child in module.named_modules():
-        if isinstance(child, nn.Conv2d):
-            w = child.weight.data
-            new = nn.Conv2d(
-                in_channels,
-                child.out_channels,
-                child.kernel_size,
-                child.stride,
-                child.padding,
-                bias=child.bias is not None,
-            )
-            if in_channels < 3:
-                new.weight.data[:] = w.mean(1, keepdim=True)
-            else:
-                new.weight.data[:, :3] = w
-                if in_channels > 3:
-                    new.weight.data[:, 3:] = w.mean(1, keepdim=True)
-            if child.bias is not None:
-                new.bias.data = child.bias.data.clone()
-            parent = module
-            parts = name.split(".")
-            for p in parts[:-1]:
-                parent = parent[int(p)] if p.isdigit() else getattr(parent, p)
-            last = parts[-1]
-            if last.isdigit():
-                parent[int(last)] = new
-            else:
-                setattr(parent, last, new)
-            return
-    raise ValueError("no Conv2d found in backbone")
 
 
 class SubmergenceNet(nn.Module):
@@ -80,8 +34,8 @@ class SubmergenceNet(nn.Module):
     def __init__(
         self,
         num_bins_: int | None = None,
-        num_groups: int = len(GROUPS),
-        in_channels: int = 3,
+        num_groups: int | None = None,
+        in_channels: int = 4,
         group_dim: int = 16,
         dropout: float = 0.2,
         backbone=None,
@@ -89,25 +43,26 @@ class SubmergenceNet(nn.Module):
         use_geom: bool = False,
         geom_dim: int = 3,
         geom_hidden: int = 16,
-        backbone_name: str = "yolo_cls",
+        backbone_name: str = "convnext_atto",
         pretrained_backbone: bool = True,
     ):
         super().__init__()
-        self.num_bins = num_bins_ or num_bins()
+        tbl = ObjectTables.from_json() if (num_bins_ is None or num_groups is None) else None
+        self.num_bins = int(num_bins_ if num_bins_ is not None else tbl.num_bins)
+        self.num_groups = int(num_groups if num_groups is not None else tbl.num_groups)
         self.in_channels = int(in_channels)
         self.use_geom = bool(use_geom)
         self.geom_dim = int(geom_dim)
         self.backbone_name = str(backbone_name)
         if backbone is None:
             if self.backbone_name == "yolo_cls":
-                backbone = yolo_cls_backbone(self.in_channels)
-            else:
-                f_mod, c_mod, p_mod, feat_dim = timm_backbone(
-                    self.backbone_name, self.in_channels, pretrained=pretrained_backbone
-                )
-                backbone = (f_mod, c_mod, p_mod)
+                raise ValueError("Legacy v1 backbone 'yolo_cls' has been removed; use a v2 timm backbone (e.g. 'convnext_atto').")
+            f_mod, c_mod, p_mod, feat_dim = timm_backbone(
+                self.backbone_name, self.in_channels, pretrained=pretrained_backbone
+            )
+            backbone = (f_mod, c_mod, p_mod)
         self.features, self.conv, self.pool = backbone
-        self.group_emb = nn.Embedding(num_groups, group_dim)
+        self.group_emb = nn.Embedding(self.num_groups, group_dim)
         self.drop = nn.Dropout(dropout)
         total_dim = feat_dim + group_dim
         if self.use_geom:
@@ -219,21 +174,20 @@ def cm_quantiles(
     h_sd: float,
     qs=(0.1, 0.5, 0.9),
     edges=None,
-    n: int = 4096,
-    seed: int = 0,
+    *,
+    grid_size: int = DEFAULT_GRID_SIZE,
+    z_max: float | None = None,
 ) -> np.ndarray:
-    """Sample depth ``cm = f * H`` with ``H ~ TruncNormal(h_mean, h_sd, +-3 sd)``."""
-    edges = f_bin_edges() if edges is None else np.asarray(edges, dtype=np.float64)
-    p = _as2d(probs)
-    p = p / np.maximum(p.sum(1, keepdims=True), 1e-12)
-    rng = np.random.default_rng(seed)
-    out = np.empty((len(p), len(qs)), dtype=np.float64)
-    for i in range(len(p)):
-        k = rng.choice(len(p[i]), size=n, p=p[i])
-        f = rng.uniform(edges[k], edges[k + 1])
-        h = np.clip(rng.normal(h_mean, h_sd, size=n), h_mean - 3 * h_sd, h_mean + 3 * h_sd)
-        out[i] = np.quantile(f * h, qs)
-    return out
+    """Deterministic analytical depth quantiles for ``cm = f * H``, ``H ~ TruncNormal(h_mean, h_sd, +-3 sd)``."""
+    return analytical_cm_quantiles(
+        probs,
+        h_mean,
+        h_sd,
+        qs=qs,
+        edges=edges,
+        z_max=z_max,
+        grid_size=grid_size,
+    )
 
 
 def export_submergence_onnx(

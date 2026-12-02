@@ -1,4 +1,4 @@
-"""Model stages for ``FloodAnalyzer``: unified scene runner, detector merger, and v1/v2 submergence head."""
+"""Model stages for FloodWatch v2: multi-task water+presence, unified detector, and submergence head."""
 
 from __future__ import annotations
 
@@ -13,12 +13,11 @@ from PIL import Image, ImageOps
 from floodwatch.calibration import scene as scene_cal_mod
 from floodwatch.calibration import static_ref
 from floodwatch.config.paths import Paths, get_paths, resolve_asset
+from floodwatch.core.device import is_cpu_device
 from floodwatch.core.io import sha256_file
-from floodwatch.domain.tables import GROUPS
+from floodwatch.domain.tables import ObjectTables
 from floodwatch.models.registry import ModelNotFoundError, ModelRegistry
 from floodwatch.models.submergence import SubmergenceNet
-from floodwatch.models.trt_segmenter import TrtOnnxSegmenter
-from floodwatch.models.ultralytics import class_index
 from floodwatch.runtime.evidence import dedupe_detections, suppress_contained_vehicles
 
 
@@ -30,27 +29,8 @@ def resolve_device(name: str | None):
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-class YoloWaterSegmenter:
-    """Wraps FloodWatch's general YOLO semantic segmenter (``water.pt``) as a ``Segmenter``."""
-
-    def __init__(self, registry: ModelRegistry, device: Any, model_key: str = "water"):
-        self.device = device
-        self.model = registry.load_yolo(model_key)
-        self.backend = "yolo_sem"
-
-    def predict(self, image: Image.Image) -> dict[str, Any]:
-        res = self.model.predict(image, imgsz=640, device=self.device, verbose=False)[0]
-        sm = getattr(res, "semantic_mask", None)
-        if sm is None:
-            return {"mask": None, "fraction": None, "backend": self.backend}
-        arr = sm.data.cpu().numpy() if hasattr(sm.data, "cpu") else np.asarray(sm.data)
-        arr = arr.argmax(0) if arr.ndim == 3 else arr
-        mask = (arr == 1).astype(np.uint8)
-        return {"mask": mask, "fraction": float(mask.mean()), "backend": self.backend}
-
-
 class MultiTaskWaterPresenceStage:
-    """Runs v2 SegFormer-B2 multi-task checkpoint (``water_logits`` + ``presence_logit``)."""
+    """Runs v2 SegFormer multi-task checkpoint (``water_logits`` + ``presence_logit``)."""
 
     def __init__(self, ckpt: Path, device: Any, input_size: tuple[int, int] = (512, 512)):
         import torch
@@ -76,7 +56,7 @@ class MultiTaskWaterPresenceStage:
                 transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
             ]
         )
-        self.water_model = cfg.get("model_name", "segformer_b2_multitask")
+        self.water_model = cfg.get("model_name", "segformer_multitask")
 
     def __call__(self, image: Image.Image) -> dict[str, Any]:
         import cv2
@@ -98,78 +78,38 @@ class MultiTaskWaterPresenceStage:
         }
 
 
-class SceneRunner:
-    """Unified scene stage pairing ``presence.pt`` with any ``Segmenter`` (YOLO or TRT/ONNX)."""
-
-    def __init__(
-        self,
-        registry: ModelRegistry,
-        device: Any,
-        segmenter: Any,
-        *,
-        presence_key: str = "presence",
-        water_model: str = "water.pt",
-    ):
-        self.device = device
-        self.presence = registry.load_yolo(presence_key)
-        self._flooded_idx = class_index(self.presence.names, "flooded")
-        self.segmenter = segmenter
-        self.water_model = water_model
-
-    def __call__(self, image: Image.Image) -> dict[str, Any]:
-        r = self.presence.predict(image, imgsz=384, device=self.device, verbose=False)[0]
-        probs = r.probs.data.cpu().numpy()
-        presence = float(probs[self._flooded_idx]) if self._flooded_idx is not None else float(probs.max())
-        water = self.segmenter.predict(image)
-        return {
-            "presence": presence,
-            "water_fraction": water.get("fraction"),
-            "water_mask": water.get("mask"),
-            "water_backend": water.get("backend"),
-            "water_model": self.water_model,
-        }
-
-
 class ObjectDetector:
-    """Primary object detector plus optional auxiliary detector with clean NMS & containment filter."""
+    """Unified v2 YOLO reference-object detector with NMS & vehicle-containment filtering."""
 
     def __init__(self, registry: ModelRegistry, device: Any, cfg: dict[str, Any]):
         self.device = device
         self.dcfg = cfg["detector"]
         self.ecfg = cfg.get("evidence") or {}
         self.primary = registry.load_yolo("detector")
-        self.primary_classes = list(
-            self.dcfg.get("detector_classes") or self.dcfg.get("det_a_classes") or []
-        )
-        # If primary detector already covers all 6 classes (v2 unified detector), skip aux_detector.
-        names = set(
-            self.primary.names.values()
+        names_list = (
+            list(self.primary.names.values())
             if isinstance(self.primary.names, dict)
             else list(self.primary.names)
         )
-        aux_classes = list(self.dcfg.get("aux_classes") or self.dcfg.get("coco_classes") or [])
-        covered_aux = [c for c in aux_classes if c in names]
-        missing_aux = [c for c in aux_classes if c not in names]
-        self.primary_classes = list(dict.fromkeys(self.primary_classes + covered_aux))
-        use_aux = bool(self.dcfg.get("use_aux_detector", True)) and bool(missing_aux)
-        self.aux = registry.load_yolo("aux_detector") if use_aux else None
-        self.aux_classes = missing_aux if self.aux is not None else []
-        self.all_classes = list(dict.fromkeys(self.primary_classes + self.aux_classes))
+        known = set(names_list)
+        configured = list(self.dcfg.get("detector_classes") or [])
+        if configured and known:
+            self.all_classes = [c for c in dict.fromkeys(configured) if c in known]
+        elif configured:
+            self.all_classes = list(dict.fromkeys(configured))
+        else:
+            self.all_classes = list(dict.fromkeys(names_list))
 
     def __call__(self, image: Image.Image) -> list[dict[str, Any]]:
         conf = float(self.dcfg["conf"])
         imgsz = int(self.dcfg.get("imgsz", 640))
-        primary_keep = self.primary_classes if self.aux is not None else self.all_classes
-        dets = self._predict_boxes_imgsz(self.primary, image, self.device, conf, imgsz, primary_keep, "detector")
-        if self.aux is not None:
-            dets.extend(self._predict_boxes_imgsz(self.aux, image, self.device, conf, imgsz, self.aux_classes, "aux_detector"))
+        dets = self._predict_boxes_imgsz(self.primary, image, self.device, conf, imgsz, self.all_classes, "detector")
         dets = dedupe_detections(dets, iou_thr=float(self.ecfg.get("dedupe_iou", 0.55)))
-        dets = suppress_contained_vehicles(
+        return suppress_contained_vehicles(
             dets,
             containment_ratio=float(self.ecfg.get("vehicle_containment_ratio", 0.70)),
             cross_class_iou=float(self.ecfg.get("vehicle_cross_class_iou", 0.60)),
         )
-        return dets
 
     @staticmethod
     def _predict_boxes_imgsz(
@@ -198,11 +138,17 @@ class ObjectDetector:
 
 
 class HeadRunner:
-    """Runs v1 (RGB) or v2 (RGBM + geometry, ConvNeXt/YOLO) ``SubmergenceNet`` checkpoints."""
+    """Runs v2 ``SubmergenceNet`` checkpoints (RGB/RGBM + optional geometry) with dynamic group validation."""
 
-    def __init__(self, ckpt: Path, device: Any, batch: int = 32):
+    def __init__(
+        self,
+        ckpt: Path,
+        device: Any,
+        batch: int = 32,
+        *,
+        tables: ObjectTables | None = None,
+    ):
         import torch
-        from torchvision import transforms
 
         from floodwatch.datasets.submergence import eval_tf
 
@@ -216,8 +162,23 @@ class HeadRunner:
             raise ModelNotFoundError(f"{ckpt}: unsupported in_channels={in_channels}")
         use_geom = bool(cfg.get("use_geom", False))
         geom_dim = int(cfg.get("geom_dim", 3))
-        backbone_name = str(cfg.get("backbone_name", "yolo_cls"))
+        backbone_name = str(cfg.get("backbone_name", "convnext_atto"))
+
+        tbl = tables or ObjectTables.from_json()
+        ckpt_groups = tuple(cfg["groups"]) if cfg.get("groups") else tbl.groups
+        ckpt_num_groups = int(cfg.get("num_groups", len(ckpt_groups)))
+        if ckpt_num_groups != len(ckpt_groups):
+            raise ValueError(
+                f"{ckpt}: checkpoint num_groups={ckpt_num_groups} disagrees with groups={ckpt_groups}"
+            )
+        if tables is not None and ckpt_groups != tbl.groups:
+            raise ValueError(
+                f"{ckpt}: checkpoint groups {ckpt_groups} do not match object_tables.json groups {tbl.groups}"
+            )
+
         self.net = SubmergenceNet(
+            num_bins_=int(cfg["num_bins"]) if cfg.get("num_bins") else tbl.num_bins,
+            num_groups=ckpt_num_groups,
             in_channels=in_channels,
             use_geom=use_geom,
             geom_dim=geom_dim,
@@ -233,9 +194,9 @@ class HeadRunner:
         self.in_channels = in_channels
         self.use_geom = use_geom
         self.geom_dim = geom_dim
-        use_center_crop = (backbone_name == "yolo_cls") and not bool(cfg.get("eval_resize", False))
-        self.tf = eval_tf(size=224, center_crop=use_center_crop)
-        self.mask_tf = transforms.Resize((224, 224), interpolation=Image.Resampling.NEAREST)
+        self.groups: tuple[str, ...] = ckpt_groups
+        self.group_to_idx: dict[str, int] = {g: i for i, g in enumerate(self.groups)}
+        self.tf = eval_tf(size=224, center_crop=False)
 
     def _prepare_tensor(self, crop: Image.Image, mask_crop: np.ndarray | None) -> Any:
         rgb_t = self.tf(crop.convert("RGB"))
@@ -267,13 +228,16 @@ class HeadRunner:
         w_crops = water_crops if water_crops is not None else [None] * len(crops)
         out: list[np.ndarray] = []
         for i in range(0, len(crops), self.batch):
-            x = torch.stack([self._prepare_tensor(c, m) for c, m in zip(crops[i : i + self.batch], w_crops[i : i + self.batch])]).to(
-                self.device
-            )
-            g = torch.tensor([GROUPS.index(v) for v in groups[i : i + self.batch]], device=self.device)
+            x = torch.stack(
+                [self._prepare_tensor(c, m) for c, m in zip(crops[i : i + self.batch], w_crops[i : i + self.batch])]
+            ).to(self.device)
+            g = torch.tensor([self.group_to_idx[v] for v in groups[i : i + self.batch]], device=self.device)
             geom = None
             if self.use_geom and geom_features is not None:
-                batch_geom = [list(gf[: self.geom_dim]) + [0.0] * max(0, self.geom_dim - len(gf)) for gf in geom_features[i : i + self.batch]]
+                batch_geom = [
+                    list(gf[: self.geom_dim]) + [0.0] * max(0, self.geom_dim - len(gf))
+                    for gf in geom_features[i : i + self.batch]
+                ]
                 geom = torch.tensor(batch_geom, dtype=torch.float32, device=self.device)
             with torch.no_grad():
                 logits = self.net(x, g, geom=geom)
@@ -297,33 +261,19 @@ def _file_info(path: Path) -> dict[str, str]:
     return {"path": str(path), "sha256": sha256_file(path)}
 
 
-def _resolve_optional_file(value: str | Path | None, registry: ModelRegistry, manifest_key: str, paths: Paths) -> Path | None:
-    if value:
-        resolved = resolve_asset(value, paths)
-        return resolved if resolved.is_file() else None
-    if registry.exists(manifest_key):
-        return registry.path(manifest_key)
-    return None
+def _resolve_trt_session(reg: ModelRegistry, name: str, dev: Any):
+    from floodwatch.runtime.trt_stages import TrtEngineSession, build_trt_engine
 
-
-class _PresenceWithSegmenterStage:
-    """Pair a presence-producing stage (e.g. v2 SegFormer) with a site-specific segmenter (e.g. ODU)."""
-
-    def __init__(self, presence_stage: Any, segmenter: Any, *, water_model: str):
-        self.presence_stage = presence_stage
-        self.segmenter = segmenter
-        self.water_model = water_model
-
-    def __call__(self, image: Image.Image) -> dict[str, Any]:
-        sc = self.presence_stage(image)
-        water = self.segmenter.predict(image)
-        return {
-            "presence": sc.get("presence"),
-            "water_fraction": water.get("fraction"),
-            "water_mask": water.get("mask"),
-            "water_backend": water.get("backend"),
-            "water_model": self.water_model,
-        }
+    if is_cpu_device(dev):
+        raise ValueError("TensorRT runtime requires a CUDA device")
+    eng = reg.engine_path(name)
+    onnx_p = reg.onnx_path(name)
+    if eng is None:
+        if onnx_p is None:
+            return None, None
+        eng = onnx_p.with_name(f"{onnx_p.stem}_fp16.engine")
+        build_trt_engine(onnx_p, eng, fp16=True, device=dev)
+    return TrtEngineSession(eng, dev, onnx_path=onnx_p), eng
 
 
 def _load_water_presence_stage(reg: ModelRegistry, dev: Any, *, use_trt: bool, use_onnx: bool) -> tuple[Any, dict[str, Any]]:
@@ -342,53 +292,20 @@ def _load_water_presence_stage(reg: ModelRegistry, dev: Any, *, use_trt: bool, u
     return stage, {**_file_info(ckpt), "backend": f"pytorch:{dev.type}"}
 
 
-def _resolve_trt_session(reg: ModelRegistry, name: str, dev: Any):
-    from floodwatch.models.trt_segmenter import is_cpu_device
-    from floodwatch.runtime.trt_stages import TrtEngineSession, build_trt_engine
-
-    if is_cpu_device(dev):
-        raise ValueError("TensorRT runtime requires a CUDA device")
-    eng = reg.engine_path(name)
-    onnx_p = reg.onnx_path(name)
-    if eng is None:
-        if onnx_p is None:
-            return None, None
-        eng = onnx_p.with_name(f"{onnx_p.stem}_fp16.engine")
-        build_trt_engine(onnx_p, eng, fp16=True, device=dev)
-    return TrtEngineSession(eng, dev, onnx_path=onnx_p), eng
-
-
 def build_registry(
     models_dir: str | Path | None = None,
     *,
-    hybrid: bool = False,
     paths: Paths | None = None,
 ) -> ModelRegistry:
-    """Resolve default, external, or hybrid (v1 scene/detector + v2 submergence) ModelRegistry."""
+    """Resolve the active v2 ``ModelRegistry`` (auto-falling back to ``models/models_v2_edge`` if present)."""
     p = paths or get_paths()
-    root = Path(models_dir).resolve() if models_dir is not None else p.models
-    if hybrid:
-        manifest = root / "manifest_hybrid.json"
-        if not manifest.is_file() and (p.models / "manifest_hybrid.json").is_file():
-            root = p.models
-            manifest = p.models / "manifest_hybrid.json"
-        return ModelRegistry(root=root, manifest=manifest)
+    if models_dir is not None:
+        return ModelRegistry(root=Path(models_dir).resolve())
+    root = p.models
+    edge_dir = root / "models_v2_edge"
+    if not (root / "water_presence.pt").is_file() and (edge_dir / "manifest.json").is_file():
+        return ModelRegistry(root=edge_dir)
     return ModelRegistry(root=root)
-
-
-def resolve_scene_backend(
-    registry: ModelRegistry,
-    scene_config: dict[str, Any] | None = None,
-) -> str:
-    """Resolve scene backend from ``scene_config``, auto-selecting v2 ``segformer_multitask`` when present."""
-    explicit = (scene_config or {}).get("backend") or (scene_config or {}).get("segmenter")
-    if explicit:
-        return str(explicit)
-    if registry.exists("water_presence") or (
-        registry.has_spec("water_presence") and not (registry.exists("presence") and registry.exists("water"))
-    ):
-        return "segformer_multitask"
-    return "yolo"
 
 
 def load_stages(
@@ -400,27 +317,48 @@ def load_stages(
     scene_config: dict[str, Any] | None = None,
     paths: Paths | None = None,
     runtime_backend: str = "pytorch",
-    hybrid: bool = False,
+    tables: ObjectTables | None = None,
 ) -> LoadedStages:
-    """Unified stage loader supporting YOLO v1, multi-task SegFormer v2, Hybrid, ONNX, TRT FP16, and external ODU."""
+    """Load the canonical 3-stage FloodWatch v2 pipeline (``water_presence``, ``detector``, ``submergence``)."""
     if runtime_backend not in ("pytorch", "onnx", "trt"):
         raise ValueError(f"runtime_backend must be 'pytorch', 'onnx', or 'trt', got {runtime_backend!r}")
     p = paths or get_paths()
-    reg = registry or build_registry(hybrid=hybrid, paths=p)
+    reg = registry or build_registry(paths=p)
     dev = resolve_device(device)
     use_onnx = runtime_backend == "onnx"
     use_trt = runtime_backend == "trt"
 
     if use_onnx or use_trt:
-        from floodwatch.runtime.onnx_stages import (
-            OnnxObjectDetector,
-            OnnxSubmergenceHead,
-        )
+        from floodwatch.runtime.onnx_stages import OnnxObjectDetector, OnnxSubmergenceHead
 
-    sub_sess, sub_eng = (_resolve_trt_session(reg, "submergence", dev) if (use_trt and head is None and reg.has_spec("submergence")) else (None, None))
+    # Stage 1: Water + Presence (v2 multi-task SegFormer)
+    scene, wp_info = _load_water_presence_stage(reg, dev, use_trt=use_trt, use_onnx=use_onnx)
+
+    # Stage 2: Unified reference-object detector
+    reg.require(["detector"])
+    det_sess, det_eng = (_resolve_trt_session(reg, "detector", dev) if use_trt else (None, None))
+    det_onnx = reg.onnx_path("detector") if use_onnx else None
+    if det_sess is not None and det_eng is not None:
+        detector: Any = OnnxObjectDetector(det_eng, dev, cfg, session=det_sess, backend_label="tensorrt_fp16")
+        det_info = {**_file_info(det_eng), "backend": detector.backend}
+    elif det_onnx is not None:
+        detector = OnnxObjectDetector(det_onnx, dev, cfg)
+        det_info = {**_file_info(det_onnx), "backend": detector.backend}
+    else:
+        detector = ObjectDetector(reg, dev, cfg)
+        det_info = {**reg.info(["detector"])["detector"], "backend": f"pytorch:{dev.type}"}
+
+    # Stage 3: SubmergenceNet
+    sub_sess, sub_eng = (
+        _resolve_trt_session(reg, "submergence", dev)
+        if (use_trt and head is None and reg.has_spec("submergence"))
+        else (None, None)
+    )
     sub_onnx = reg.onnx_path("submergence") if (use_onnx and head is None and reg.has_spec("submergence")) else None
     if sub_sess is not None and sub_eng is not None:
-        runner: Any = OnnxSubmergenceHead(sub_eng, dev, session=sub_sess, backend_label="tensorrt_fp16")
+        runner: Any = OnnxSubmergenceHead(
+            sub_eng, dev, session=sub_sess, backend_label="tensorrt_fp16", tables=tables
+        )
         sub_info = {
             "path": str(sub_eng),
             "sha256": sha256_file(sub_eng),
@@ -429,7 +367,7 @@ def load_stages(
             "backend": runner.backend,
         }
     elif sub_onnx is not None:
-        runner = OnnxSubmergenceHead(sub_onnx, dev)
+        runner = OnnxSubmergenceHead(sub_onnx, dev, tables=tables)
         sub_info = {
             "path": str(sub_onnx),
             "sha256": sha256_file(sub_onnx),
@@ -439,87 +377,23 @@ def load_stages(
         }
     else:
         head_path = resolve_asset(head, p) if head is not None else reg.require(["submergence"])["submergence"]
-        runner = HeadRunner(head_path, dev)
+        runner = HeadRunner(head_path, dev, tables=tables)
         sub_info = {
             "path": str(runner.ckpt),
             "sha256": sha256_file(runner.ckpt),
             "train_sources": runner.config.get("train"),
             "channels": "rgbm" if runner.in_channels == 4 else "rgb",
-            "backbone": runner.config.get("backbone_name", "yolo_cls"),
+            "backbone": runner.config.get("backbone_name", "convnext_atto"),
             "backend": f"pytorch:{dev.type}",
         }
 
-    reg.require(["detector"])
-    det_sess, det_eng = (_resolve_trt_session(reg, "detector", dev) if use_trt else (None, None))
-    det_onnx = reg.onnx_path("detector") if use_onnx else None
-    if det_sess is not None and det_eng is not None:
-        detector: Any = OnnxObjectDetector(det_eng, dev, cfg, session=det_sess, backend_label="tensorrt_fp16")
-        det_info = {
-            "path": str(det_eng),
-            "sha256": sha256_file(det_eng),
-            "backend": detector.backend,
-        }
-    elif det_onnx is not None:
-        detector = OnnxObjectDetector(det_onnx, dev, cfg)
-        det_info = {
-            "path": str(det_onnx),
-            "sha256": sha256_file(det_onnx),
-            "backend": detector.backend,
-        }
-    else:
-        detector = ObjectDetector(reg, dev, cfg)
-        det_info = {**reg.info(["detector"])["detector"], "backend": f"pytorch:{dev.type}"}
-
-    backend_kind = resolve_scene_backend(reg, scene_config)
     versions: dict[str, Any] = {
         "runtime_backend": runtime_backend,
+        "water_presence": wp_info,
         "detector": det_info,
         "submergence_head": sub_info,
         "fusion_config_version": cfg.get("version"),
     }
-    if detector.aux is not None:
-        versions["aux_detector"] = reg.info(["aux_detector"])["aux_detector"]
-
-    if backend_kind in ("trt_onnx", "odu_trt"):
-        engine_path = _resolve_optional_file(scene_config.get("engine") if scene_config else None, reg, "odu_water", p)
-        onnx_path = _resolve_optional_file(scene_config.get("onnx") if scene_config else None, reg, "odu_water_onnx", p)
-        if engine_path is None and onnx_path is None:
-            raise ModelNotFoundError(
-                "scene config selects 'trt_onnx' but neither engine nor onnx path exists"
-            )
-        segmenter = TrtOnnxSegmenter(engine_path, onnx_path=onnx_path, device=dev)
-        water_model = (scene_config or {}).get("water_model", "odu_deeplabv3plus_rebuilt_trt_fp16")
-        if reg.exists("presence"):
-            scene: Any = SceneRunner(reg, dev, segmenter, water_model=water_model)
-            versions.update(reg.info(["presence"]))
-        elif reg.exists("water_presence") or reg.has_spec("water_presence"):
-            wp_stage, wp_info = _load_water_presence_stage(reg, dev, use_trt=use_trt, use_onnx=use_onnx)
-            scene = _PresenceWithSegmenterStage(wp_stage, segmenter, water_model=water_model)
-            versions["water_presence"] = wp_info
-        else:
-            reg.require(["presence"])
-        engine_info = _file_info(engine_path) if engine_path is not None else None
-        onnx_info = _file_info(onnx_path) if onnx_path is not None else None
-        be = getattr(segmenter, "backend", None) or ""
-        primary_art = (onnx_info or engine_info) if be.startswith("onnxruntime") else (engine_info or onnx_info)
-        versions["scene_segmenter"] = {
-            "path": primary_art["path"] if primary_art else None,
-            "sha256": primary_art["sha256"] if primary_art else None,
-            "engine": engine_info,
-            "onnx": onnx_info,
-            "backend": be or None,
-            "model_origin": (scene_config or {}).get("model_origin", "external_third_party"),
-            "license": (scene_config or {}).get("license"),
-            "water_model": water_model,
-        }
-    elif backend_kind == "segformer_multitask":
-        scene, wp_info = _load_water_presence_stage(reg, dev, use_trt=use_trt, use_onnx=use_onnx)
-        versions["water_presence"] = wp_info
-    else:
-        reg.require(["presence", "water"])
-        segmenter = YoloWaterSegmenter(reg, dev, model_key="water")
-        scene = SceneRunner(reg, dev, segmenter, water_model="water.pt")
-        versions.update(reg.info(["presence", "water"]))
 
     scene_calibration = references = threshold_map = None
     if scene_config:

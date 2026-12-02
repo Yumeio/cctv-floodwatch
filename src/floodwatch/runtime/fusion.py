@@ -1,4 +1,11 @@
-"""Weighted-mixture fusion of per-object depth distributions in centimetres."""
+"""Weighted-mixture fusion of per-object depth distributions in centimetres.
+
+Uses a deterministic 256-point cm grid matching Phase 4's C++ SIMD / CUDA
+kernel ``analytical_depth_fusion``. When evidence items carry exact bin
+probabilities (``probs`` + ``h_prior``), mixture quantiles are computed
+directly from the exact analytical CDF basis without intermediate quantile
+interpolation.
+"""
 
 from __future__ import annotations
 
@@ -11,9 +18,10 @@ import numpy as np
 
 from floodwatch.config.paths import get_paths
 from floodwatch.domain.tables import ObjectTables
+from floodwatch.models.depth_cdf import DEFAULT_GRID_SIZE, analytical_mixture_quantiles
 from floodwatch.runtime.evidence import interval_80
 
-GRID = 4096
+GRID = DEFAULT_GRID_SIZE
 
 
 def load_config(path: str | Path | None = None) -> dict[str, Any]:
@@ -75,18 +83,23 @@ def mixture_quantiles(
     weights: np.ndarray,
     levels: Sequence[float],
     at: Sequence[float],
+    *,
+    grid_size: int = GRID,
 ) -> np.ndarray:
     q_arr = np.atleast_2d(np.asarray(q_cm, dtype=np.float64))
     w = np.asarray(weights, dtype=np.float64)
-    w = w / w.sum()
+    w = w / np.maximum(w.sum(), 1e-12)
     lv = np.asarray(levels, dtype=np.float64)
     x_hi = float(q_arr.max() + (q_arr.max() - q_arr.min()) / max(len(lv) - 1, 1) + 1.0)
-    x = np.linspace(0.0, max(x_hi, 1.0), GRID)
+    x = np.linspace(0.0, max(x_hi, 1.0), int(grid_size))
     cdf = np.zeros_like(x)
     for wi, qi in zip(w, q_arr):
         cdf += wi * _cdf_on_grid(qi, lv, x)
     cdf = np.maximum.accumulate(cdf)
-    return np.interp(np.asarray(at, dtype=np.float64), cdf, x)
+    q_at = np.asarray(at, dtype=np.float64)
+    q_lo = np.maximum(q_at - 1e-9, 0.0)
+    q_hi = np.minimum(q_at + 1e-9, 1.0)
+    return 0.5 * (np.interp(q_lo, cdf, x) + np.interp(q_hi, cdf, x))
 
 
 def fuse(
@@ -99,13 +112,14 @@ def fuse(
     if not evidence:
         return None
     cfg = cfg or load_config()
+    tbl = tables or ObjectTables.from_json()
     levels = np.asarray(cfg["quantile_levels"], dtype=np.float64)
     cov = float(cfg["nominal_coverage"])
     mode = image_level or cfg["image_level"]
     q = np.asarray([e["q_cm"] for e in evidence], dtype=np.float64)
     if q.shape[1] != len(levels):
         raise ValueError(f"evidence has {q.shape[1]} quantiles, config expects {len(levels)}")
-    w = evidence_weights(evidence, image_hw, cfg, tables=tables)
+    w = evidence_weights(evidence, image_hw, cfg, tables=tbl)
     wn = w / w.sum()
     used = np.ones(len(evidence), dtype=bool)
     if mode == "deepest":
@@ -116,8 +130,21 @@ def fuse(
         used[pick] = True
     elif mode != "weighted":
         raise ValueError(f"image_level must be weighted|deepest, got {mode!r}")
+
     lo_p, hi_p = (1.0 - cov) / 2.0, (1.0 + cov) / 2.0
-    lo, mid, hi = mixture_quantiles(q[used], w[used], levels, (lo_p, 0.5, hi_p))
+    used_items = [e for e, keep_i in zip(evidence, used) if keep_i]
+    if all("probs" in e and "h_prior" in e for e in used_items):
+        lo, mid, hi = analytical_mixture_quantiles(
+            [e["probs"] for e in used_items],
+            [e["h_prior"] for e in used_items],
+            w[used],
+            (lo_p, 0.5, hi_p),
+            edges=tbl.edges,
+            grid_size=GRID,
+        )
+    else:
+        lo, mid, hi = mixture_quantiles(q[used], w[used], levels, (lo_p, 0.5, hi_p))
+
     medians = q[:, int(np.argmin(np.abs(levels - 0.5)))]
     spread = float(np.sqrt(np.sum(wn * (medians - np.sum(wn * medians)) ** 2)))
     return {

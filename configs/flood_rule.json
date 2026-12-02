@@ -1,16 +1,19 @@
 {
-  "kind": "presence",
-  "threshold": 0.25442835688591003,
-  "min_water_confirm": 0.005,
-  "water_override_threshold": 0.12,
+  "kind": "logistic",
+  "coef": [0.50159006, 4.14589687],
+  "bias": 3.628953448042001,
+  "threshold": 0.36756172977629736,
+  "min_water_confirm": 0.002,
+  "water_override_threshold": 0.04,
   "water_override_contact_min": 0.15,
   "fallback": {
+    "presence": {
+      "threshold": 0.05
+    },
     "water": {
-      "threshold": 0.006587301587301587
+      "threshold": 0.02
     }
   },
-  "fitted_on": "presence val (n=168, real AlleyFloodNet self-made split)",
-  "min_recall": 0.9,
-  "selection": "val F1 logistic 0.961 vs presence-only 0.957; logistic needs +0.01 to be preferred",
-  "note": "real photos only; two-signal contradiction guards prevent dry-surface false alarms and night wet-object misses"
+  "fitted_on": "presence val (n=168, real AlleyFloodNet self-made split) for v2 SegFormer water_presence",
+  "note": "Canonical v2 flood decision rule with two-signal contradiction guards (min_water_confirm & water_object_override)."
 }

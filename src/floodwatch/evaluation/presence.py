@@ -46,11 +46,10 @@ def bootstrap_f1(y_true: list[str], y_pred: list[str], n: int = 1000, seed: int 
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Evaluate presence classifier.")
+    ap = argparse.ArgumentParser(description="Evaluate v2 WaterPresenceNet flood presence on AlleyFloodNet test.")
     ap.add_argument("--weights", default=None)
-    ap.add_argument("--imgsz", type=int, default=384)
     ap.add_argument("--threshold", type=float, default=None)
-    ap.add_argument("--rule", default=None, help="optional flood_rule JSON for v2 multi-task evaluation")
+    ap.add_argument("--rule", default=None, help="optional flood_rule JSON for multi-task evaluation")
     ap.add_argument("--device", default=None)
     ap.add_argument("--out", default=None)
     args = ap.parse_args(argv)
@@ -58,56 +57,38 @@ def main(argv: list[str] | None = None) -> int:
     paths = get_paths()
     if args.weights:
         weights = Path(args.weights)
-    elif (paths.models / "water_presence.pt").is_file() and not (paths.models / "presence.pt").is_file():
-        weights = paths.models / "water_presence.pt"
     else:
-        weights = paths.models / "presence.pt"
+        from floodwatch.runtime.stages import build_registry
+
+        weights = build_registry(paths=paths).require(["water_presence"])["water_presence"]
     test_dir = paths.processed / "presence" / "test"
 
     y_true: list[str] = []
     y_pred: list[str] = []
-    from floodwatch.models.water_seg import is_segformer_checkpoint
+    from PIL import Image
 
-    if is_segformer_checkpoint(weights):
-        from PIL import Image
+    from floodwatch.runtime import flood_rule
+    from floodwatch.runtime.stages import MultiTaskWaterPresenceStage, resolve_device
 
-        from floodwatch.runtime import flood_rule
-        from floodwatch.runtime.stages import MultiTaskWaterPresenceStage, resolve_device
-
-        stage = MultiTaskWaterPresenceStage(weights, resolve_device(args.device))
-        rule = None
-        if args.threshold is None:
-            rule_path = Path(args.rule) if args.rule else (paths.configs / "flood_rule_v2.json")
-            if rule_path.is_file():
-                rule = flood_rule.load_rule(rule_path)
-        thr = 0.5 if args.threshold is None else float(args.threshold)
-        for label in LABELS:
-            for p in sorted((test_dir / label).iterdir()):
-                if p.suffix.lower() not in IMAGE_EXTS:
-                    continue
-                with Image.open(p) as im:
-                    sc = stage(im.convert("RGB"))
-                if rule is not None:
-                    flooded = bool(flood_rule.decide(rule, sc["presence"], sc["water_fraction"])["is_flooded"])
-                else:
-                    flooded = float(sc["presence"]) >= thr
-                y_true.append(label)
-                y_pred.append("flooded" if flooded else "non_flooded")
-    else:
-        from ultralytics import YOLO
-
-        model = YOLO(str(weights))
-        names = model.names
-        for label in LABELS:
-            for p in sorted((test_dir / label).iterdir()):
-                if p.suffix.lower() not in IMAGE_EXTS:
-                    continue
-                r = model.predict(str(p), imgsz=args.imgsz, verbose=False)[0]
-                prob = r.probs.data.cpu().numpy()
-                pred_idx = int(prob.argmax())
-                pred = names[pred_idx] if isinstance(names, dict) else names[pred_idx]
-                y_true.append(label)
-                y_pred.append(pred)
+    stage = MultiTaskWaterPresenceStage(weights, resolve_device(args.device))
+    rule = None
+    if args.threshold is None:
+        rule_path = Path(args.rule) if args.rule else (paths.configs / "flood_rule.json")
+        if rule_path.is_file():
+            rule = flood_rule.load_rule(rule_path)
+    thr = 0.5 if args.threshold is None else float(args.threshold)
+    for label in LABELS:
+        for p in sorted((test_dir / label).iterdir()):
+            if p.suffix.lower() not in IMAGE_EXTS:
+                continue
+            with Image.open(p) as im:
+                sc = stage(im.convert("RGB"))
+            if rule is not None:
+                flooded = bool(flood_rule.decide(rule, sc["presence"], sc["water_fraction"])["is_flooded"])
+            else:
+                flooded = float(sc["presence"]) >= thr
+            y_true.append(label)
+            y_pred.append("flooded" if flooded else "non_flooded")
 
     m = metrics_from(y_true, y_pred)
     m["macro_f1_ci95"] = bootstrap_f1(y_true, y_pred)

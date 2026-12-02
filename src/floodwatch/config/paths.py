@@ -70,9 +70,9 @@ def get_paths(root: str | Path | None = None) -> Paths:
 def resolve_asset(rel_or_abs: str | Path, paths: Paths | None = None) -> Path:
     """Resolve a path across ``ROOT``, ``MODELS``, ``CONFIGS``, and ``DATA``.
 
-    For example, ``"models/odu_water.onnx"`` resolves to ``paths.root / "models/odu_water.onnx"``
-    when present locally, or falls back to ``paths.models / "odu_water.onnx"`` when
-    ``FLOODWATCH_MODELS`` points to an external directory such as ``D:\\flood\\models``.
+    For example, ``"models/water_presence.onnx"`` resolves to ``paths.root / "models/water_presence.onnx"``
+    when present locally, or falls back to ``paths.models / "water_presence.onnx"`` when
+    ``FLOODWATCH_MODELS`` points to an external directory.
     """
     p = paths or get_paths()
     candidate = Path(rel_or_abs)

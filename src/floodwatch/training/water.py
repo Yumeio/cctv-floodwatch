@@ -1,4 +1,4 @@
-"""Train water segmentation: v2 SegFormer-B2 Multi-task (Colab default) or legacy YOLO26n-sem."""
+"""Train v2 multi-task SegFormer water segmentation + flood presence model."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ import torch
 from torch.utils.data import DataLoader
 
 from floodwatch.config.gates import water_gates
-from floodwatch.config.models import pretrained_sem_weights
 from floodwatch.config.paths import SEED, get_paths
 from floodwatch.core.io import write_json
 from floodwatch.core.stats import binary_prf
@@ -23,7 +22,7 @@ from floodwatch.models.water_seg import (
     export_water_presence_onnx,
     water_presence_loss,
 )
-from floodwatch.training.common import amp_dtype, best_weights, run_dir, set_seed
+from floodwatch.training.common import amp_dtype, run_dir, set_seed
 from floodwatch.training.common import device as get_device
 
 
@@ -178,41 +177,9 @@ def _train_segformer(args) -> int:
     return 0
 
 
-def _train_yolo_sem(args) -> int:
-    from ultralytics import YOLO
-
-    paths = get_paths()
-    data = paths.processed / args.dataset / "dataset.yaml"
-    rdir = run_dir(args.run)
-    if args.resume:
-        model = YOLO(str(rdir / "weights" / "last.pt"))
-        model.train(resume=True)
-    else:
-        model = YOLO(args.model)
-        model.train(
-            data=str(data),
-            epochs=args.epochs,
-            imgsz=args.imgsz,
-            batch=args.batch,
-            workers=args.workers,
-            patience=args.patience,
-            project=str(paths.runs),
-            name=args.run,
-            exist_ok=True,
-            amp=True,
-            cos_lr=True,
-            close_mosaic=10,
-            seed=args.seed,
-            device=args.device or 0,
-        )
-    best = best_weights(rdir, yolo=True)
-    write_json(rdir / "metrics.json", {"run": args.run, "generated_at": now_iso(), "best_weights": str(best)})
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Train water segmentation (SegFormer-B0/B1/B2 multi-task or YOLO semantic).")
-    ap.add_argument("--arch", choices=["segformer_b0", "segformer_b1", "segformer_b2", "yolo_sem"], default="segformer_b2")
+    ap = argparse.ArgumentParser(description="Train v2 multi-task SegFormer water segmentation + presence.")
+    ap.add_argument("--arch", choices=["segformer_b0", "segformer_b1", "segformer_b2"], default="segformer_b2")
     ap.add_argument("--run", default="water_presence_v2")
     ap.add_argument("--dataset", default="water_seg")
     ap.add_argument("--pretrained-id", default=None)
@@ -223,16 +190,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--wd", type=float, default=1e-2)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--patience", type=int, default=8)
-    ap.add_argument("--model", default=str(pretrained_sem_weights()))
     ap.add_argument("--device", default=None)
     ap.add_argument("--seed", type=int, default=SEED)
-    ap.add_argument("--resume", action="store_true")
     ap.add_argument("--export-onnx", action="store_true")
     ap.add_argument("--static-onnx", action="store_true", help="export static batch=1 ONNX for TensorRT/NPU")
     args = ap.parse_args(argv)
-    if args.arch in ("segformer_b0", "segformer_b1", "segformer_b2"):
-        return _train_segformer(args)
-    return _train_yolo_sem(args)
+    return _train_segformer(args)
 
 
 if __name__ == "__main__":

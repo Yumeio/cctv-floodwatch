@@ -10,8 +10,8 @@ from typing import Any
 
 import numpy as np
 
+from floodwatch.core.device import device_index
 from floodwatch.models.registry import ModelNotFoundError
-from floodwatch.models.trt_segmenter import device_index
 
 _TRT_LOGGER: Any = None
 
@@ -27,16 +27,6 @@ def _get_trt_logger(trt_mod: Any) -> Any:
 class _TensorMeta:
     name: str
     shape: list[int | str]
-
-
-_TRT_LOGGER: Any = None
-
-
-def _get_trt_logger(trt_mod: Any) -> Any:
-    global _TRT_LOGGER
-    if _TRT_LOGGER is None:
-        _TRT_LOGGER = trt_mod.Logger(trt_mod.Logger.WARNING)
-    return _TRT_LOGGER
 
 
 @dataclass(frozen=True)

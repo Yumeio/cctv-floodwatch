@@ -1,154 +1,32 @@
 {
-  "version": 1,
-  "generated_at": "2026-11-06",
-  "note": "Shipped checkpoints. Paths are relative to models/. Hashes match docs/archive/Model card.md (presence, water, det_a). The training runs were deleted from runs/; their configs and metrics are in run_evidence.",
+  "version": 2,
+  "profile": "edge",
+  "generated_at": "2026-12-01T19:05:32+0000",
+  "note": "Canonical FloodWatch v2 manifest (3-stage pipeline: water_presence, unified detector, submergence). Paths are relative to the active models root.",
   "models": {
-    "presence": {
-      "file": "presence.pt",
-      "kind": "yolo_cls",
-      "role": "scene: is_flooded score",
-      "base": "pretrained/yolo26n-cls.pt",
-      "data": "AlleyFloodNet (internal R&D, no license)",
-      "metrics": {
-        "split": "AlleyFloodNet test (233 images, not CCTV)",
-        "macro_f1": 0.8969026548672567,
-        "macro_f1_ci95": [
-          0.8568502969485972,
-          0.9354511035183305
-        ],
-        "accuracy": 0.8969957081545065
-      },
-      "sha256": "957e5d4bad39a9e58dc37797307d120ce06c9dc76607266e877504bc6f59535f",
-      "trained_run": "presence_v1",
-      "run_evidence": "docs/archive/model_runs/presence_v1"
+    "water_presence": {
+      "file": "water_presence.pt",
+      "kind": "segformer_multitask",
+      "profile": "edge",
+      "role": "v2 (edge) multi-task SegFormer water segmentation + presence",
+      "sha256": "0759020d14e2fd8338ed2e4e1b3c758e3143f1c4a9c715a91f0cc0be9a85490f",
+      "onnx": "water_presence.onnx"
     },
-    "water": {
-      "file": "water.pt",
-      "kind": "yolo_sem",
-      "role": "scene: water mask and water_fraction",
-      "base": "pretrained/yolo26n-sem.pt",
-      "data": "UrbanFlood Deepflood (train); Sazara + WebCOOS held out",
-      "metrics": {
-        "split": "UrbanFlood Sazara+WebCOOS test (385 images)",
-        "water_iou": 0.7080530918251102,
-        "webcoos_iou": 0.447,
-        "epochs": "8/30",
-        "caveat": "The run is 8/30 epochs and was not resumed. Test IoU passes the 0.70 gate overall, but WebCOOS is 0.447. Do not present this as a converged model."
-      },
-      "sha256": "cfb05f25a93b1741d728e484122b01d969ab2a2af1d997bd1eeb5d790ed4c694",
-      "trained_run": "water_seg_v1",
-      "run_evidence": "docs/archive/model_runs/water_seg_v1"
-    },
-    "det_a": {
-      "file": "det_a.pt",
+    "detector": {
+      "file": "detector.pt",
       "kind": "yolo_det",
-      "role": "detector: person, bicycle, car, bus (+ flood)",
-      "base": "pretrained/yolo26n.pt",
-      "data": "FloodDET (CC BY 4.0)",
-      "metrics": {
-        "split": "FloodDET test (1245 images; upper bound, not CCTV)",
-        "mAP50": 0.8799564762767087,
-        "mAP50_95": 0.6778313910413271
-      },
-      "sha256": "7a37700e75a5d5c63d4d8f0efe4865ff428ebbff35258f0e65743ca34ecbf46f",
-      "trained_run": "det_a_v1",
-      "run_evidence": "docs/archive/model_runs/det_a_v1"
+      "profile": "edge",
+      "role": "v2 (edge) unified YOLO11 reference object detector",
+      "sha256": "d9a97d5970159e82ceb01bd3ba41109b70e105f8f67e2213bba7448f798ebe94",
+      "onnx": "detector.onnx"
     },
     "submergence": {
       "file": "submergence.pt",
       "kind": "torch_submergence",
-      "role": "head: submerged-height fraction per reference object",
-      "base": "pretrained/yolo26n-cls.pt",
-      "data": "FloodDET + STURM (flooddet:1,sturm:0.3), real only",
-      "train_args": {
-        "run": "sub_t0b",
-        "data_dir": "D:\\flood\\data\\processed\\severity_cm",
-        "train": "flooddet:1,sturm:0.3",
-        "share": "",
-        "epochs": 10,
-        "batch": 32,
-        "lr": 0.0003,
-        "wd": 0.0001,
-        "ordinal": 0.2,
-        "workers": 3,
-        "patience": 3,
-        "max_rows": 0,
-        "train_max_rows": 0,
-        "val_max_rows": 0,
-        "aug": "normal",
-        "balance": "level",
-        "backbone_lr_mult": 1.0,
-        "epoch_size": 0
-      },
-      "best_epoch": 9,
-      "metrics": {
-        "split": "FloodDET test (3954 crops)",
-        "nll": 1.1274371235014289,
-        "f_mae": 0.053644511526789916,
-        "cover80": 0.9008598887202832,
-        "spearman": 0.5769442340380305,
-        "note": "centimetres derived from f are uncalibrated estimates (docs/schema_v3.md)"
-      },
-      "sha256": "4ddc64480dbdde8b6f6da74c6c9a817de22e0bb1cc2c11ad167cd77ec1ab8b54",
-      "trained_run": "sub_t0b",
-      "run_evidence": "docs/archive/model_runs/sub_t0b"
-    },
-    "coco": {
-      "file": "pretrained/yolo26n.pt",
-      "kind": "yolo_det",
-      "role": "detector for motorcycle/truck classes det_a lacks",
-      "source_run": null,
-      "base": null,
-      "data": "COCO (Ultralytics release weights)",
-      "metrics": null,
-      "sha256": "9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef"
-    },
-    "odu_water_onnx": {
-      "file": "odu_water.onnx",
-      "kind": "onnx_segmenter",
-      "role": "ODU-1 scene water segmentation (ResNet50-DeepLabV3+ OS16 + SE)",
-      "data": "ODU 2026, rebuilt from weights-only model.h5",
-      "metrics": {
-        "parity_iou_mean": 1.0,
-        "parity_iou_min": 1.0,
-        "fraction_mae": 0.0,
-        "fraction_max_abs_diff": 0.0,
-        "prob_max_abs_diff": 5.3048133850097656e-05,
-        "parity_reference": "Keras 3 / TF 2.21, 20 stratified ODU frames (calib+test, flooded_ratio 0.017-0.346)",
-        "input": "BGR 512x384 /255",
-        "output": "float32[1,384,512,1] probability; threshold 0.5",
-        "opset": 17,
-        "caveat": "Model natively emits 96x128x1; the export appends an exact 4x nearest upsample to 384x512 (equivalent to infer.py threshold-then-resize). Input MUST be BGR: RGB input drops mask IoU to 0.41 vs the BGR reference."
-      },
-      "sha256": "73aca47d6f02fbae4e37f9ee03c5d809c6457a72f4f121fec871264b044137ef"
-    },
-    "odu_water_trt_fp16": {
-      "file": "odu_water_fp16.engine",
-      "kind": "trt_segmenter",
-      "role": "ODU-1 scene water segmentation (ResNet50-DeepLabV3+ OS16 + SE), TensorRT FP16",
-      "data": "ODU 2026, rebuilt from weights-only model.h5",
-      "metrics": {
-        "parity_iou_mean": 0.996992901836772,
-        "parity_iou_min": 0.988950276243094,
-        "fraction_mae": 6.917295977473258e-05,
-        "fraction_max_abs_diff": 0.000244140625,
-        "prob_max_abs_diff": 0.11202022433280945,
-        "parity_reference": "ONNX Runtime 1.23.2 CPU fp32, 20 stratified ODU frames",
-        "input": "BGR 512x384 /255",
-        "latency_ms_mean": 6.537782392501831,
-        "latency_ms_p50": 6.450255870819092,
-        "latency_ms_p95": 6.978196811676026,
-        "throughput_fps": 152.95706402631234,
-        "latency_method": "CUDA events around H2D+execute+D2H+sync, 100 runs after 10 warmups, batch 1, single stream",
-        "gpu": "NVIDIA GeForce RTX 3050 Laptop GPU 4 GB (SM 8.6)",
-        "tensorrt": "10.13.3.9",
-        "fp16": true,
-        "workspace_gb": 1.0,
-        "engine_device_memory_mib": 37.5,
-        "caveat": "FP16 boundary jitter: prob_max_abs_diff 0.11 at a few near-threshold pixels; mean abs prob diff 3.0e-04. Shallow-water frame 215 has mask IoU 0.989 (mask area 1.5%)."
-      },
-      "sha256": "ace64e5398caf9a4593b5acb3d6bfe9e349a37bad1ed4bf24b31ba3c5b2ccca9",
-      "portability": "engine is specific to RTX 3050 / SM 8.6 / TensorRT version; ship ONNX + build script and rebuild on other GPUs"
+      "profile": "edge",
+      "role": "v2 (edge) SubmergenceNet (RGB/RGBM + geometry)",
+      "sha256": "b02e65e21002369d4cba076368bc4877fd1fbf5edea0cfa7f5140de1937a91d6",
+      "onnx": "submergence.onnx"
     }
   }
 }

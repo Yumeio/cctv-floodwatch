@@ -1,8 +1,9 @@
-"""ONNX Runtime stage runners for FloodWatch v2 (``water_presence.onnx``, ``detector.onnx``, ``submergence.onnx``)."""
+"""ONNX Runtime / TensorRT stage runners for FloodWatch v2 (water_presence, detector, submergence)."""
 
 from __future__ import annotations
 
 import ast
+import json
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -10,9 +11,9 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageOps
 
-from floodwatch.domain.tables import GROUPS
+from floodwatch.core.device import device_index, is_cpu_device
+from floodwatch.domain.tables import ObjectTables
 from floodwatch.models.registry import ModelNotFoundError
-from floodwatch.models.trt_segmenter import device_index, is_cpu_device
 from floodwatch.runtime.evidence import dedupe_detections, suppress_contained_vehicles
 
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(3, 1, 1)
@@ -141,11 +142,14 @@ class OnnxObjectDetector:
         meta = self.sess.get_modelmeta().custom_metadata_map or {}
         raw_names = ast.literal_eval(meta["names"]) if "names" in meta else {}
         self.names: dict[int, str] = {int(k): str(v) for k, v in raw_names.items()}
-        primary = list(self.dcfg.get("detector_classes") or self.dcfg.get("det_a_classes") or [])
-        aux = list(self.dcfg.get("aux_classes") or self.dcfg.get("coco_classes") or [])
+        configured = list(self.dcfg.get("detector_classes") or [])
         known = set(self.names.values())
-        self.all_classes = list(dict.fromkeys(primary + [c for c in aux if not known or c in known]))
-        self.aux = None
+        if configured and known:
+            self.all_classes = [c for c in dict.fromkeys(configured) if c in known]
+        elif configured:
+            self.all_classes = list(dict.fromkeys(configured))
+        else:
+            self.all_classes = [self.names[k] for k in sorted(self.names)]
 
     def __call__(self, image: Image.Image) -> list[dict[str, Any]]:
         import cv2
@@ -209,6 +213,25 @@ class OnnxObjectDetector:
         )
 
 
+def _parse_meta_groups(meta: dict[str, str]) -> tuple[str, ...] | None:
+    raw = meta.get("groups")
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list) and parsed:
+            return tuple(str(v) for v in parsed)
+    except Exception:
+        pass
+    try:
+        parsed = ast.literal_eval(raw)
+        if isinstance(parsed, (list, tuple)) and parsed:
+            return tuple(str(v) for v in parsed)
+    except Exception:
+        pass
+    return None
+
+
 class OnnxSubmergenceHead:
     """Runs exported ``submergence.onnx`` or TensorRT ``.engine`` (RGB/RGBM + optional geometry)."""
 
@@ -220,6 +243,8 @@ class OnnxSubmergenceHead:
         *,
         session: Any = None,
         backend_label: str | None = None,
+        tables: ObjectTables | None = None,
+        groups: Sequence[str] | None = None,
     ):
         self.onnx_path = Path(onnx_path)
         if session is not None:
@@ -241,6 +266,17 @@ class OnnxSubmergenceHead:
         out_shape = list(self.sess.get_outputs()[0].shape or [])
         self.num_bins = int(out_shape[-1]) if out_shape and isinstance(out_shape[-1], int) else 19
         self.max_batch = 16 if any(isinstance(d, str) or int(d) < 0 for d in crop_shape[:1]) else int(crop_shape[0])
+
+        meta = self.sess.get_modelmeta().custom_metadata_map or {}
+        meta_groups = _parse_meta_groups(meta)
+        tbl = tables or ObjectTables.from_json()
+        resolved_groups = tuple(groups) if groups is not None else (meta_groups or tbl.groups)
+        if tables is not None and meta_groups is not None and meta_groups != tbl.groups:
+            raise ValueError(
+                f"{self.onnx_path}: model groups {meta_groups} do not match object_tables.json groups {tbl.groups}"
+            )
+        self.groups: tuple[str, ...] = resolved_groups
+        self.group_to_idx: dict[str, int] = {g: i for i, g in enumerate(self.groups)}
 
     def _prepare_crop(self, crop: Image.Image, mask_crop: np.ndarray | None) -> np.ndarray:
         resized = crop.convert("RGB").resize((self.size, self.size), Image.Resampling.BICUBIC)
@@ -273,7 +309,7 @@ class OnnxSubmergenceHead:
             np.stack([self._prepare_crop(c, m) for c, m in zip(crops, w_crops)], axis=0),
             dtype=np.float32,
         )
-        g = np.ascontiguousarray([GROUPS.index(v) for v in groups], dtype=np.int64)
+        g = np.ascontiguousarray([self.group_to_idx[v] for v in groups], dtype=np.int64)
         feed: dict[str, np.ndarray] = {self.input_names[0]: x, self.input_names[1]: g}
         if self.use_geom:
             if geom_features is None:

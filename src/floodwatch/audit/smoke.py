@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--device", default=None)
     ap.add_argument("--runtime", choices=["pytorch", "onnx", "trt"], default="pytorch")
-    ap.add_argument("--hybrid", action="store_true", help="use models/manifest_hybrid.json")
+    ap.add_argument("--models-dir", default=None, help="override v2 models directory")
     ap.add_argument("--head", default=None)
     ap.add_argument("--out", default=str(paths.reports / "smoke_test.json"))
     args = ap.parse_args(argv)
@@ -58,17 +58,18 @@ def main(argv: list[str] | None = None) -> int:
     from floodwatch.runtime import flood_rule
     from floodwatch.runtime.analyzer import FloodAnalyzer
     from floodwatch.runtime.fusion import load_config
-    from floodwatch.runtime.stages import load_stages
+    from floodwatch.runtime.stages import build_registry, load_stages
 
     cfg = dict(load_config())
+    reg = build_registry(args.models_dir, paths=paths)
     try:
         stages = load_stages(
             head=args.head,
             device=args.device,
             cfg=cfg,
+            registry=reg,
             paths=paths,
             runtime_backend=args.runtime,
-            hybrid=args.hybrid,
         )
     except ModelNotFoundError as exc:
         print(f"cannot start: {exc}", file=sys.stderr)

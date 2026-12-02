@@ -34,12 +34,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-frames", type=int, default=None, help="stream only: stop after N frames")
     p.add_argument("--max-seconds", type=float, default=None, help="stream only: stop after N seconds")
     p.add_argument("--device", default=None, help="cpu, cuda:0 ...")
+    p.add_argument("--models-dir", default=None, help="override v2 models directory containing manifest.json")
     p.add_argument("--runtime", choices=["pytorch", "onnx", "trt"], default="pytorch", help="inference runtime backend")
-    p.add_argument(
-        "--hybrid",
-        action="store_true",
-        help="use manifest_hybrid.json (v1 scene/detector + coco aux + v2 ConvNeXt submergence)",
-    )
     p.add_argument("--quiet", action="store_true")
     return p
 
@@ -57,7 +53,7 @@ def _build_analyzer(args):
     from floodwatch.runtime import flood_rule
     from floodwatch.runtime.analyzer import FloodAnalyzer
     from floodwatch.runtime.fusion import load_config
-    from floodwatch.runtime.stages import load_stages
+    from floodwatch.runtime.stages import build_registry, load_stages
 
     paths = get_paths()
     cfg = dict(load_config(args.fusion))
@@ -71,14 +67,15 @@ def _build_analyzer(args):
         except json.JSONDecodeError as exc:
             raise ValueError(f"{sc_path}: invalid scene config JSON: {exc}") from exc
 
+    reg = build_registry(args.models_dir, paths=paths)
     stages = load_stages(
         head=args.head,
         device=args.device,
         cfg=cfg,
+        registry=reg,
         scene_config=scene_config,
         paths=paths,
         runtime_backend=args.runtime,
-        hybrid=args.hybrid,
     )
     rule_path = args.flood_rule or flood_rule.default_rule_path(stages.versions, paths.configs)
     rule = flood_rule.load_rule(rule_path)

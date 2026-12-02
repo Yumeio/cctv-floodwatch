@@ -1,4 +1,4 @@
-"""Train SubmergenceNet (v1 YOLO-cls RGB or v2 ConvNeXt RGBM + geometry + under-call penalty)."""
+"""Train v2 SubmergenceNet (timm backbone + RGB/RGBM + geometry + under-call penalty)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from floodwatch.datasets.submergence import (
     manifest_path,
     preload_submergence_cache,
 )
-from floodwatch.domain.tables import GROUPS, f_bin_edges, num_bins
+from floodwatch.domain.tables import ObjectTables
 from floodwatch.evaluation.submergence import (
     LEVEL_TO_FBAND,
     band_metrics,
@@ -57,14 +57,14 @@ def cap_rows(rows: list[dict], n: int, seed: int = SEED) -> list[dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Train SubmergenceNet (v1 or v2).")
+    ap = argparse.ArgumentParser(description="Train v2 SubmergenceNet.")
     ap.add_argument("--run", default="submergence_v2")
     ap.add_argument("--data-dir", default=None)
     ap.add_argument("--train", default="flooddet:1,sturm:0.3")
     ap.add_argument(
         "--backbone",
         default="convnext_tiny",
-        help="yolo_cls or any timm backbone (e.g. convnext_atto, convnext_tiny, repvit_m0_9, mobilenetv4_conv_small.e2400_r224_in1k)",
+        help="any timm backbone (e.g. convnext_atto, convnext_tiny, repvit_m0_9, mobilenetv4_conv_small.e2400_r224_in1k)",
     )
     ap.add_argument("--channels", default="rgb", choices=["rgb", "rgbm"])
     ap.add_argument("--use-geom", action="store_true")
@@ -92,7 +92,8 @@ def main(argv: list[str] | None = None) -> int:
     data_dir = args.data_dir or str(manifest_path().parent)
     weights = parse_spec(args.train)
     train_sources = tuple(weights)
-    edges_np = f_bin_edges()
+    tbl = ObjectTables.from_json()
+    edges_np = tbl.edges
     edges = torch.tensor(edges_np, dtype=torch.float32, device=dev)
 
     def _rows(split: str, srcs: tuple[str, ...]) -> list[dict]:
@@ -176,6 +177,8 @@ def main(argv: list[str] | None = None) -> int:
             drop_last=True,
         )
     model = SubmergenceNet(
+        num_bins_=tbl.num_bins,
+        num_groups=tbl.num_groups,
         in_channels=in_channels,
         use_geom=args.use_geom,
         geom_dim=args.geom_dim,
@@ -227,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
                     with torch.amp.autocast(dev.type, dtype=dtype, enabled=dev.type == "cuda"):
                         logits = model(xv, gv, geom=geom_v)
                     probs_l.append(torch.softmax(logits.float(), dim=1).cpu().numpy())
-            probs = np.concatenate(probs_l) if probs_l else np.zeros((0, num_bins()))
+            probs = np.concatenate(probs_l) if probs_l else np.zeros((0, tbl.num_bins))
         else:
             probs = eval_rows(
                 model,
@@ -288,8 +291,9 @@ def main(argv: list[str] | None = None) -> int:
                     "val_nll": score,
                     "args": vars(args),
                     "config": {
-                        "num_bins": num_bins(),
-                        "groups": list(GROUPS),
+                        "num_bins": tbl.num_bins,
+                        "num_groups": tbl.num_groups,
+                        "groups": list(tbl.groups),
                         "edges": edges_np.tolist(),
                         "in_channels": in_channels,
                         "channels": args.channels,

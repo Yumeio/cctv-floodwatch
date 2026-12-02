@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any
 
 from floodwatch.config.datasets import DATASET_SPECS
-from floodwatch.config.models import pretrained_detector_weights
 from floodwatch.config.paths import IMAGE_EXTS, SEED, get_paths, relpath
 from floodwatch.core.geometry import iou_xyxy
 from floodwatch.core.io import link_or_copy, sha256_file, write_json
@@ -27,7 +26,6 @@ from floodwatch.data.coco import SPLITS, clip_bbox, load_coco, parse_category
 from floodwatch.data.manifests import load_exclusions
 from floodwatch.data.waterline_aug import augment_yolo_sample
 
-V1_NAMES = ["person", "bicycle", "car", "bus", "flood"]
 V2_NAMES = ["person", "bicycle", "motorcycle", "car", "bus", "truck"]
 V21_DYNAMIC_NAMES = ["person", "bicycle", "motorcycle", "car", "van_pickup", "bus", "truck", "tricycle"]
 V21_STATIC_NAMES = ["traffic_cone", "bollard", "fire_hydrant", "trash_bin", "sign_post"]
@@ -94,10 +92,7 @@ def _canonical_class(raw_name: str, name_to_id: dict[str, int]) -> str | None:
 def _resolve_coco_model(coco_weights: str | Path | None = None) -> Any:
     from ultralytics import YOLO
 
-    if coco_weights is not None:
-        return YOLO(str(coco_weights))
-    legacy = pretrained_detector_weights()
-    return YOLO(str(legacy) if legacy.is_file() else "yolo11m.pt")
+    return YOLO(str(coco_weights) if coco_weights is not None else "yolo11m.pt")
 
 
 def _resolve_open_vocab_model(ov_arg: str | None, prompts: list[str]) -> Any:
@@ -354,7 +349,6 @@ def _merge_external_yolo_dir(
 def build(
     out_dir: Path | None = None,
     *,
-    unified_6class: bool = True,
     extended_13class: bool = False,
     pseudo_label_missing: bool = True,
     pseudo_conf: float = 0.45,
@@ -372,12 +366,9 @@ def build(
     if extended_13class:
         names = list(V21_NAMES)
         default_name = "detector_v21"
-    elif unified_6class:
+    else:
         names = list(V2_NAMES)
         default_name = "detector"
-    else:
-        names = list(V1_NAMES)
-        default_name = "det_a"
     name_to_id = {n: i for i, n in enumerate(names)}
     out = Path(out_dir) if out_dir is not None else (paths.processed / default_name)
 
@@ -426,7 +417,7 @@ def build(
             n_imgs += 1
         stats[split] = {"images": n_imgs, "per_class": dict(cnt), "pseudo_per_class": {}}
 
-    if pseudo_label_missing and (unified_6class or extended_13class):
+    if pseudo_label_missing:
         teacher_w = teacher_model_name or coco_weights
         added = add_coco_pseudo_labels(
             out,
@@ -478,7 +469,6 @@ def build(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Build YOLO object-detector dataset (6-class v2 or 13-class v2.1).")
     ap.add_argument("--out", default=None)
-    ap.add_argument("--legacy-5class", action="store_true", help="keep legacy 5-class det_a schema")
     ap.add_argument("--extended-13class", action="store_true", help="use v2.1 13-class taxonomy (8 dynamic + 5 static)")
     ap.add_argument("--pseudo-label-coco", dest="pseudo_label_coco", action="store_true", default=True)
     ap.add_argument("--no-pseudo-label-coco", dest="pseudo_label_coco", action="store_false")
@@ -505,7 +495,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     build(
         Path(args.out) if args.out else None,
-        unified_6class=not args.legacy_5class,
         extended_13class=args.extended_13class,
         pseudo_label_missing=args.pseudo_label_coco,
         pseudo_conf=args.pseudo_conf,

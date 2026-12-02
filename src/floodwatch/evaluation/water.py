@@ -82,29 +82,6 @@ def _evaluate_predictor(
     }
 
 
-def evaluate_yolo(model: Any, split: str, imgsz: int = 640, dataset: str = "water_seg") -> dict[str, Any]:
-    def _predict(img_path: Path, gt_shape: tuple[int, int]) -> np.ndarray:
-        res = model.predict(str(img_path), imgsz=imgsz, verbose=False)[0]
-        sm = getattr(res, "semantic_mask", None)
-        if sm is None:
-            return np.zeros(gt_shape, dtype=bool)
-        arr = sm.data.cpu().numpy() if hasattr(sm.data, "cpu") else np.asarray(sm.data)
-        arr = arr.argmax(0) if arr.ndim == 3 else arr
-        pred = arr == 1
-        if pred.shape != gt_shape:
-            pred = (
-                np.asarray(
-                    Image.fromarray(pred.astype(np.uint8) * 255).resize(
-                        (gt_shape[1], gt_shape[0]), Image.Resampling.NEAREST
-                    )
-                )
-                > 0
-            )
-        return pred
-
-    return _evaluate_predictor(_predict, split, dataset)
-
-
 def evaluate_segformer(stage: Any, split: str, dataset: str = "water_seg") -> dict[str, Any]:
     def _predict(img_path: Path, gt_shape: tuple[int, int]) -> np.ndarray:
         with Image.open(img_path) as im:
@@ -124,34 +101,24 @@ def evaluate_segformer(stage: Any, split: str, dataset: str = "water_seg") -> di
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Evaluate water segmentation IoU.")
+    ap = argparse.ArgumentParser(description="Evaluate v2 water segmentation IoU.")
     ap.add_argument("--weights", default=None)
     ap.add_argument("--dataset", default="water_seg")
     ap.add_argument("--split", default="test", choices=["val", "test"])
-    ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--device", default=None)
     ap.add_argument("--out", default=None)
     args = ap.parse_args(argv)
 
     paths = get_paths()
-    if args.weights:
-        weights = Path(args.weights)
-    elif (paths.models / "water_presence.pt").is_file() and not (paths.models / "water.pt").is_file():
-        weights = paths.models / "water_presence.pt"
-    else:
-        weights = paths.models / "water.pt"
+    from floodwatch.runtime.stages import (
+        MultiTaskWaterPresenceStage,
+        build_registry,
+        resolve_device,
+    )
 
-    from floodwatch.models.water_seg import is_segformer_checkpoint
-
-    if is_segformer_checkpoint(weights):
-        from floodwatch.runtime.stages import MultiTaskWaterPresenceStage, resolve_device
-
-        stage = MultiTaskWaterPresenceStage(weights, resolve_device(args.device))
-        res = evaluate_segformer(stage, args.split, args.dataset)
-    else:
-        from ultralytics import YOLO
-
-        res = evaluate_yolo(YOLO(str(weights)), args.split, args.imgsz, args.dataset)
+    weights = Path(args.weights) if args.weights else build_registry(paths=paths).require(["water_presence"])["water_presence"]
+    stage = MultiTaskWaterPresenceStage(weights, resolve_device(args.device))
+    res = evaluate_segformer(stage, args.split, args.dataset)
     if args.out:
         write_json(Path(args.out), res)
     print(json.dumps(res, indent=2))
