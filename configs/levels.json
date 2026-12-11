@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "note": "Level is derived from centimetres; change thresholds here, no retraining needed.",
+  "upper_edges_cm": [0.0, 10.0, 42.5, 85.0],
+  "names": ["b0", "b1", "b2", "b3", "b4"],
+  "labels_vi": ["Không ngập", "Nhẹ", "Vừa", "Nặng", "Rất nặng"]
+}
