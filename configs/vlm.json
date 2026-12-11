@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "note": "Local Edge VLM Slow-Path & Offline Data Engine config (OpenAI-compatible endpoint: llama-server CUDA / Ollama / TRT-Edge-LLM).",
+  "endpoint": {
+    "base_url": "http://127.0.0.1:8080/v1",
+    "api_key": "local-edge",
+    "online_model": "qwen3-vl-2b-instruct",
+    "offline_model": "qwen3-vl-4b-instruct",
+    "timeout_s": 15.0,
+    "temperature": 0.0,
+    "max_tokens": 384,
+    "max_consecutive_errors": 3,
+    "circuit_cooldown_s": 30.0
+  },
+  "som": {
+    "max_edge_px": 512,
+    "jpeg_quality": 85,
+    "draw_water_contour": true,
+    "draw_boxes": true
+  },
+  "triggers": {
+    "cooldown_s": 4.0,
+    "incident_cooldown_s": 30.0,
+    "fp_presence_lo": 0.25,
+    "fp_presence_hi": 0.85,
+    "abstain_min_water_fraction": 0.12,
+    "conflict_flags": [
+      "presence_water_conflict",
+      "scene_object_conflict",
+      "segment_depth_disagreement"
+    ],
+    "incident_min_level_id": 2
+  },
+  "safety": {
+    "fp_override_min_confidence": 0.80,
+    "fp_block_if_presence_ge": 0.95,
+    "fp_block_if_evidence_cm_ge": 15.0,
+    "fp_block_if_evidence_conf_ge": 0.60,
+    "landmark_min_confidence": 0.65
+  },
+  "worker": {
+    "queue_maxsize": 2
+  }
+}

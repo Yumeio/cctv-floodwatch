@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "note": "FloodKG-style discrete urban street landmark table (Vietnam + global CCTV priors). Local 2B/4B VLMs select a visible landmark enum; Python deterministically maps it to [lo_cm, estimate_cm, hi_cm] and b0-b4.",
+  "provenance": "proposed: urban street & vehicle component priors for VLM ABSTAIN fallback (requires cm_check calibration before claiming calibrated=true)",
+  "landmarks": {
+    "no_usable_landmark": {
+      "depth_cm": null,
+      "interval_cm": null,
+      "description": "No reliable submerged physical landmark is visible; preserve ABSTAIN."
+    },
+    "puddle_surface_only": {
+      "depth_cm": 3.0,
+      "interval_cm": [1.0, 8.0],
+      "description": "Thin sheet of standing water on pavement without submerging curbs or tyres."
+    },
+    "curb_below_top": {
+      "depth_cm": 10.0,
+      "interval_cm": [5.0, 16.0],
+      "description": "Water covers gutter and reaches partway up a standard 15-20 cm street curb."
+    },
+    "curb_overtopped": {
+      "depth_cm": 22.0,
+      "interval_cm": [15.0, 32.0],
+      "description": "Water overtops the street curb and spreads onto the sidewalk."
+    },
+    "step_1_submerged": {
+      "depth_cm": 20.0,
+      "interval_cm": [14.0, 28.0],
+      "description": "One standard doorway or sidewalk step (~15-20 cm) is submerged."
+    },
+    "step_2_plus_submerged": {
+      "depth_cm": 45.0,
+      "interval_cm": [32.0, 62.0],
+      "description": "Two or more steps (~35-55 cm) are submerged."
+    },
+    "bollard_or_cone_lower_half": {
+      "depth_cm": 28.0,
+      "interval_cm": [15.0, 42.0],
+      "description": "Lower half of a traffic cone (~70 cm) or bollard (~85 cm) is submerged."
+    },
+    "bollard_or_cone_upper_half": {
+      "depth_cm": 58.0,
+      "interval_cm": [42.0, 78.0],
+      "description": "More than half of a traffic cone or bollard is submerged."
+    },
+    "shop_shutter_bottom": {
+      "depth_cm": 20.0,
+      "interval_cm": [10.0, 32.0],
+      "description": "Water reaches the lower edge/first slats of a shop shutter or doorway."
+    },
+    "shop_shutter_knee_high": {
+      "depth_cm": 48.0,
+      "interval_cm": [35.0, 65.0],
+      "description": "Water reaches roughly knee height (~45-55 cm) on walls, gates, or shutters."
+    },
+    "motorbike_tyre_half": {
+      "depth_cm": 22.0,
+      "interval_cm": [15.0, 30.0],
+      "description": "Water reaches around the hub/axle of a motorbike or scooter wheel (~45-55 cm diameter)."
+    },
+    "motorbike_exhaust_or_floorboard": {
+      "depth_cm": 38.0,
+      "interval_cm": [28.0, 48.0],
+      "description": "Water reaches a motorbike exhaust, engine block, or scooter floorboard."
+    },
+    "car_wheel_below_axle": {
+      "depth_cm": 20.0,
+      "interval_cm": [10.0, 30.0],
+      "description": "Water reaches below the wheel hub/axle of a sedan or hatchback."
+    },
+    "car_wheel_above_axle": {
+      "depth_cm": 42.0,
+      "interval_cm": [30.0, 55.0],
+      "description": "Water covers the wheel hub up to the top of the tyre / wheel arch."
+    },
+    "car_bumper_to_door": {
+      "depth_cm": 62.0,
+      "interval_cm": [45.0, 80.0],
+      "description": "Water reaches above the wheel arch into the car doors / headlights."
+    },
+    "car_window_or_roof": {
+      "depth_cm": 110.0,
+      "interval_cm": [85.0, 145.0],
+      "description": "Water reaches side windows, windscreen, or roof of a car (B4 severe flood)."
+    },
+    "person_ankle_to_calf": {
+      "depth_cm": 22.0,
+      "interval_cm": [10.0, 35.0],
+      "description": "Water reaches a standing adult's ankle to mid-calf."
+    },
+    "person_knee_to_thigh": {
+      "depth_cm": 55.0,
+      "interval_cm": [40.0, 75.0],
+      "description": "Water reaches a standing adult's knee to thigh."
+    },
+    "person_waist_or_higher": {
+      "depth_cm": 105.0,
+      "interval_cm": [85.0, 140.0],
+      "description": "Water reaches a standing adult's waist, chest, or higher (B4 severe flood)."
+    }
+  }
+}
