@@ -1,0 +1,13 @@
+{
+  "name": "ODU-1",
+  "backend": "trt_onnx",
+  "model_origin": "external_third_party",
+  "license": "CC BY 4.0",
+  "attribution": "ODU HydroShare 9017a306f36945b18e64b5fffa41919e; Wang 2026 / Zamanizadeh et al. 2025 (ResNet50-DeepLabV3+ OS16 + SE, Old Dominion University)",
+  "scope": "Site-specific segmenter for ODU-1 (512x384 BGR), NOT a general water model",
+  "engine": "models/odu_water_fp16.engine",
+  "onnx": "models/odu_water.onnx",
+  "calibration": "configs/calibration/odu_1.json",
+  "references": "configs/scene/odu_1_references.json",
+  "prefer_scene": true
+}

@@ -1,0 +1,5 @@
+{
+  "name": "example-fixed-camera",
+  "references": "configs/scene/example_marks_references.json",
+  "prefer_scene": false
+}

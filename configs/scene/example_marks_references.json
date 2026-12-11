@@ -1,0 +1,38 @@
+{
+  "camera": "EXAMPLE - replace coordinates and heights with your camera",
+  "datum": "local foot of the marked object; not a surveyed datum",
+  "frame_size": [640, 480],
+  "points": [
+    {
+      "name": "signpost_foot",
+      "label": "example signpost foot (mark on a dry frame)",
+      "xy": [212, 275],
+      "ground_cm": 0.0,
+      "tol_cm": 0.0,
+      "bound": "value",
+      "severity": true
+    }
+  ],
+  "segments": [
+    {
+      "name": "signpost_low",
+      "label": "painted 0.50 m mark on the signpost",
+      "point": "signpost_foot",
+      "top_xy": [212, 255],
+      "height_cm": 50.0,
+      "height_sd_cm": 1.5,
+      "height_method": "tape",
+      "kind": "mark"
+    },
+    {
+      "name": "signpost_sign",
+      "label": "bottom edge of the sign, 2.13 m above the foot",
+      "point": "signpost_foot",
+      "top_xy": [212, 148],
+      "height_cm": 213.0,
+      "height_sd_cm": 15.0,
+      "height_method": "standard",
+      "kind": "sign"
+    }
+  ]
+}
