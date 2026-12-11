@@ -1,0 +1,19 @@
+{
+  "kind": "logistic",
+  "coef": [0.50159006, 4.14589687],
+  "bias": 3.628953448042001,
+  "threshold": 0.36756172977629736,
+  "min_water_confirm": 0.002,
+  "water_override_threshold": 0.04,
+  "water_override_contact_min": 0.15,
+  "fallback": {
+    "presence": {
+      "threshold": 0.05
+    },
+    "water": {
+      "threshold": 0.02
+    }
+  },
+  "fitted_on": "presence val (n=168, real AlleyFloodNet self-made split) for v1 SegFormer water_presence",
+  "note": "Canonical v1 flood decision rule with two-signal contradiction guards (min_water_confirm & water_object_override)."
+}
