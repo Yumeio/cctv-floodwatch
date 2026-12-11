@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "profile": "edge",
+  "generated_at": "2026-12-01T19:05:32+0000",
+  "note": "Canonical FloodWatch v1 manifest (3-stage pipeline: water_presence, unified detector, submergence). Paths are relative to the active models root.",
+  "models": {
+    "water_presence": {
+      "file": "water_presence.pt",
+      "kind": "segformer_multitask",
+      "profile": "edge",
+      "role": "v1 (edge) multi-task SegFormer water segmentation + presence",
+      "sha256": "0759020d14e2fd8338ed2e4e1b3c758e3143f1c4a9c715a91f0cc0be9a85490f",
+      "onnx": "water_presence.onnx"
+    },
+    "detector": {
+      "file": "detector.pt",
+      "kind": "yolo_det",
+      "profile": "edge",
+      "role": "v1 (edge) unified YOLO11 reference object detector",
+      "sha256": "d9a97d5970159e82ceb01bd3ba41109b70e105f8f67e2213bba7448f798ebe94",
+      "onnx": "detector.onnx"
+    },
+    "submergence": {
+      "file": "submergence.pt",
+      "kind": "torch_submergence",
+      "profile": "edge",
+      "role": "v1 (edge) SubmergenceNet (RGB/RGBM + geometry)",
+      "sha256": "b02e65e21002369d4cba076368bc4877fd1fbf5edea0cfa7f5140de1937a91d6",
+      "onnx": "submergence.onnx"
+    }
+  }
+}
